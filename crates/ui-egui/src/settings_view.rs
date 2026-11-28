@@ -615,6 +615,8 @@ impl eframe::App for SettingsApp {
                 Err(e) => {
                     self.error = Some(format!("Could not save settings: {e:#}"));
                     self.save_retry_at = Some(Instant::now() + Duration::from_secs(5));
+                    // The window may be idle when the deadline passes; wake egui so the retry happens.
+                    root.ctx().request_repaint_after(Duration::from_secs(5));
                 }
             }
         }

@@ -206,7 +206,7 @@ fn dispatch(cmd: Cmd) -> anyhow::Result<()> {
     match cmd {
         Cmd::Daemon => daemon::run(),
         Cmd::AllInOne(area) => {
-            let preset = area.rect().map(|rect| overlay::Preset { display: area.display, rect });
+            let preset = (area.rect().is_some() || area.display.is_some()).then(|| overlay::Preset { display: area.display, rect: area.rect() });
             overlay_flow(Mode::AllInOne, preset, None, &settings)
         }
         Cmd::CaptureArea { area, action } => match area.rect() {
@@ -216,7 +216,8 @@ fn dispatch(cmd: Cmd) -> anyhow::Result<()> {
                 remember_area(shot.id, r);
                 finish_capture(Doc::new(capture::crop(&shot.image, r)), "area", action, &settings)
             }
-            None => overlay_flow(Mode::Area, None, action, &settings),
+            // Still open the overlay on `--display` when only it is given, and fail on an unknown one.
+            None => overlay_flow(Mode::Area, area.display.map(|d| overlay::Preset { display: Some(d), rect: None }), action, &settings),
         },
         Cmd::CapturePreviousArea { action } => {
             let Some(last) = State::load().last_area else {
@@ -237,7 +238,8 @@ fn dispatch(cmd: Cmd) -> anyhow::Result<()> {
                 let Some(image) = scrolling::run(monitor_id, area.display, rect, start, autoscroll)? else { return Ok(()) };
                 finish_capture(Doc::new(image), "scrolling", None, &settings)
             }
-            None => overlay_flow(Mode::Scrolling, None, None, &settings),
+            // Same as CaptureArea: honor `--display` for the interactive selection.
+            None => overlay_flow(Mode::Scrolling, area.display.map(|d| overlay::Preset { display: Some(d), rect: None }), None, &settings),
         },
         Cmd::Pin { filepath, history } => {
             let source = image_source(filepath, history)?;
