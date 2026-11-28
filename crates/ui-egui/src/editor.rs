@@ -150,6 +150,8 @@ struct Editor {
     show_background: bool,
     crop: Option<CropState>,
     picking_color: bool,
+    /// Item being resized by the stroke-width slider; reset on release for one undo step per drag.
+    width_drag: Option<usize>,
     export_percent: u32,
     view: View,
     tex: Option<TextureHandle>,
@@ -203,6 +205,7 @@ pub fn run(doc: Doc, history_id: Option<String>, path: Option<PathBuf>) -> anyho
         show_background,
         crop: None,
         picking_color: false,
+        width_drag: None,
         export_percent: 100,
         view: View::default(),
         tex: None,
@@ -293,8 +296,7 @@ impl Editor {
 
     fn copy(&mut self) {
         let r = self.export_image().and_then(|img| share::copy_image(&img));
-        if self.report(r).is_some() {
-            self.sync_history();
+        if self.report(r).is_some() && self.sync_history() {
             self.flash("Copied to clipboard");
         }
     }
@@ -309,18 +311,20 @@ impl Editor {
             return;
         }
         let r = self.export_image().and_then(|img| share::save_default(&img, &self.settings));
-        if let Some(path) = self.report(r) {
+        if let Some(path) = self.report(r)
+            && self.sync_history()
+        {
             self.saved_revision = self.revision;
-            self.sync_history();
             self.flash(format!("Saved {}", path.display()));
         }
     }
 
     fn save_as(&mut self) {
         let r = self.export_image().and_then(|img| dialogs::save_as(&img, &self.settings));
-        if let Some(Some(path)) = self.report(r) {
+        if let Some(Some(path)) = self.report(r)
+            && self.sync_history()
+        {
             self.saved_revision = self.revision;
-            self.sync_history();
             self.flash(format!("Saved {}", path.display()));
         }
     }
@@ -447,13 +451,21 @@ impl Editor {
 
     fn commit_text(&mut self) {
         let Some((i, text)) = self.editing.take() else { return };
-        if i >= self.doc.items.len() {
+        let Some(old) = self.doc.items.get(i).and_then(|item| match &item.shape {
+            Shape::Text { text, .. } => Some(text.clone()),
+            _ => None,
+        }) else {
             return;
+        };
+        if old != text {
+            self.checkpoint();
         }
         if text.trim().is_empty() {
             self.doc.items.remove(i);
             self.selected = None;
-        } else if let Shape::Text { text: t, .. } = &mut self.doc.items[i].shape {
+        } else if let Some(item) = self.doc.items.get_mut(i)
+            && let Shape::Text { text: t, .. } = &mut item.shape
+        {
             *t = text;
         }
         self.touch();
@@ -479,6 +491,7 @@ impl Editor {
 
     fn select_tool(&mut self, tool: Tool) {
         self.commit_text();
+        self.picking_color = false;
         self.tool = tool;
         if tool != Tool::Select {
             self.selected = None;
@@ -578,6 +591,7 @@ impl Editor {
             self.touch();
         }
         if pressed(Key::Escape) {
+            self.picking_color = false;
             if self.crop.is_some() {
                 self.crop = None;
                 self.touch();
@@ -746,13 +760,17 @@ impl Editor {
         if ui.add(egui::Slider::new(&mut w, 1.0..=30.0).show_value(false)).on_hover_text("Stroke width").changed() {
             self.width = w;
             if let Some(i) = self.selected.filter(|&i| i < self.doc.items.len()) {
-                // One undo step per slider drag, not per frame.
-                if !ui.ctx().input(|inp| inp.pointer.any_down()) || self.undo.is_empty() {
+                // Snapshot the item once, on the first changed frame of a drag.
+                if self.width_drag != Some(i) {
+                    self.width_drag = Some(i);
                     self.checkpoint();
                 }
                 self.doc.items[i].width = w;
                 self.touch();
             }
+        }
+        if !ui.ctx().input(|inp| inp.pointer.any_down()) {
+            self.width_drag = None;
         }
         let selected_shape = self.selected.and_then(|i| self.doc.items.get(i)).map(|it| it.shape.clone());
         let tool = match &selected_shape {
@@ -1521,9 +1539,19 @@ fn paint_gradient(painter: &egui::Painter, r: Rect, index: usize) {
 impl eframe::App for Editor {
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = &root.ctx().clone();
-        if let Some((_, rx)) = &self.task
-            && let Ok(result) = rx.try_recv()
-        {
+        let (finished, worker_lost) = match self.task.as_ref() {
+            Some((_, rx)) => match rx.try_recv() {
+                Ok(result) => (Some(result), false),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => (None, true),
+                Err(std::sync::mpsc::TryRecvError::Empty) => (None, false),
+            },
+            None => (None, false),
+        };
+        if worker_lost {
+            self.task = None;
+            self.flash("Background task stopped unexpectedly");
+        }
+        if let Some(result) = finished {
             self.task = None;
             match result {
                 Ok(msg) => self.flash(msg),
@@ -1545,6 +1573,7 @@ impl eframe::App for Editor {
         }
         if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::V))
             && self.editing.is_none()
+            && !ctx.text_edit_focused()
             && let Ok(img) = share::clipboard_image()
         {
             self.add_image_item(img);

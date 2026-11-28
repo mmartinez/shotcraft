@@ -10,7 +10,7 @@ use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 
 use anyhow::anyhow;
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use shotcraft_engine::config::{self, LastArea, Settings, State, WindowCaptureStyle};
 use shotcraft_engine::doc::effects::IRect;
 use shotcraft_engine::doc::model::{Background, BgFill, Doc};
@@ -28,6 +28,14 @@ struct Cli {
 
 /// Region in pixels of the chosen display, origin at its top-left corner.
 #[derive(Args, Clone, Copy, Debug, Default)]
+// A partial area used to silently fall back to the interactive selection; require all four
+// coordinates as soon as any one of them is given. No coordinates at all still means "select".
+#[command(group(
+    ArgGroup::new("area")
+        .args(["x", "y", "width", "height"])
+        .multiple(true)
+        .requires_all(["x", "y", "width", "height"]),
+))]
 struct AreaArgs {
     #[arg(long)]
     x: Option<u32>,
@@ -198,7 +206,7 @@ fn dispatch(cmd: Cmd) -> anyhow::Result<()> {
     match cmd {
         Cmd::Daemon => daemon::run(),
         Cmd::AllInOne(area) => {
-            let preset = area.rect().map(|rect| overlay::Preset { display: area.display, rect });
+            let preset = (area.rect().is_some() || area.display.is_some()).then(|| overlay::Preset { display: area.display, rect: area.rect() });
             overlay_flow(Mode::AllInOne, preset, None, &settings)
         }
         Cmd::CaptureArea { area, action } => match area.rect() {
@@ -208,7 +216,8 @@ fn dispatch(cmd: Cmd) -> anyhow::Result<()> {
                 remember_area(shot.id, r);
                 finish_capture(Doc::new(capture::crop(&shot.image, r)), "area", action, &settings)
             }
-            None => overlay_flow(Mode::Area, None, action, &settings),
+            // Still open the overlay on `--display` when only it is given, and fail on an unknown one.
+            None => overlay_flow(Mode::Area, area.display.map(|d| overlay::Preset { display: Some(d), rect: None }), action, &settings),
         },
         Cmd::CapturePreviousArea { action } => {
             let Some(last) = State::load().last_area else {
@@ -229,7 +238,8 @@ fn dispatch(cmd: Cmd) -> anyhow::Result<()> {
                 let Some(image) = scrolling::run(monitor_id, area.display, rect, start, autoscroll)? else { return Ok(()) };
                 finish_capture(Doc::new(image), "scrolling", None, &settings)
             }
-            None => overlay_flow(Mode::Scrolling, None, None, &settings),
+            // Same as CaptureArea: honor `--display` for the interactive selection.
+            None => overlay_flow(Mode::Scrolling, area.display.map(|d| overlay::Preset { display: Some(d), rect: None }), None, &settings),
         },
         Cmd::Pin { filepath, history } => {
             let source = image_source(filepath, history)?;
@@ -455,5 +465,13 @@ mod tests {
             panic!("countdown arguments do not parse back");
         };
         assert_eq!(area.rect(), Some(rect));
+    }
+
+    /// Half an area must be an error, not an interactive capture with the other half ignored.
+    #[test]
+    fn a_partial_area_is_rejected() {
+        assert!(parse(["capture-area"]).is_some(), "no coordinates means interactive selection");
+        assert!(parse(["capture-area", "--x", "10"]).is_none());
+        assert!(parse(["capture-area", "--width", "300"]).is_none());
     }
 }

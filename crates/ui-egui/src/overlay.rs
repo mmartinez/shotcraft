@@ -38,10 +38,10 @@ pub enum Outcome {
     Text { image: RgbaImage },
 }
 
-/// Initial selection, in monitor image pixels.
+/// Initial selection, in monitor image pixels; `rect` is `None` for an interactive selection.
 pub struct Preset {
     pub display: Option<usize>,
-    pub rect: IRect,
+    pub rect: Option<IRect>,
 }
 
 #[derive(Clone, Copy)]
@@ -110,16 +110,19 @@ pub fn run(mode: Mode, preset: Option<Preset>) -> anyhow::Result<Option<Outcome>
     let settings = Settings::load();
     let mut sel = None;
     if let Some(p) = preset {
-        if let Some(i) = p.display.and_then(|d| capture::index_of_display(&monitors, d)) {
+        if let Some(d) = p.display {
+            let Some(i) = capture::index_of_display(&monitors, d) else {
+                anyhow::bail!("there is no display {d} (displays are numbered from 1, primary first)");
+            };
             root = i;
         }
-        let m = &monitors[root];
-        if let Some(r) = IRect::clipped(
-            Rect::from_min_size(pos2(p.rect.x as f32, p.rect.y as f32), vec2(p.rect.w as f32, p.rect.h as f32)),
-            m.image.width(),
-            m.image.height(),
-        ) {
-            sel = Some(Selection { monitor: root, rect: Rect::from_min_size(pos2(r.x as f32, r.y as f32), vec2(r.w as f32, r.h as f32)) });
+        if let Some(rect) = p.rect {
+            let m = &monitors[root];
+            if let Some(r) =
+                IRect::clipped(Rect::from_min_size(pos2(rect.x as f32, rect.y as f32), vec2(rect.w as f32, rect.h as f32)), m.image.width(), m.image.height())
+            {
+                sel = Some(Selection { monitor: root, rect: Rect::from_min_size(pos2(r.x as f32, r.y as f32), vec2(r.w as f32, r.h as f32)) });
+            }
         }
     }
     let windows = if matches!(mode, Mode::Window | Mode::AllInOne) { capture::list_windows() } else { Vec::new() };
@@ -365,7 +368,8 @@ impl OverlayApp {
                     }
                 }
                 Drag::Handle { index, opposite } => {
-                    let corner = self.apply_aspect(opposite, px, shift);
+                    // Only the corner handles (0, 2, 4, 6) use the aspect-constrained point.
+                    let corner = matches!(index, 0 | 2 | 4 | 6).then(|| self.apply_aspect(opposite, px, shift));
                     if let Some(s) = &mut self.sel {
                         let r = s.rect;
                         // Edge handles move one axis; `opposite` is the fixed edge's midpoint.
@@ -374,7 +378,7 @@ impl OverlayApp {
                             5 => (pos2(r.min.x, px.y), pos2(r.max.x, opposite.y)),
                             3 => (pos2(opposite.x, r.min.y), pos2(px.x, r.max.y)),
                             7 => (pos2(px.x, r.min.y), pos2(opposite.x, r.max.y)),
-                            _ => (opposite, corner),
+                            _ => (opposite, corner.unwrap_or(opposite)),
                         };
                         s.rect = Rect::from_two_pos(a, b).intersect(bounds);
                     }
