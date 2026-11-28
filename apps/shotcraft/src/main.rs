@@ -10,7 +10,7 @@ use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 
 use anyhow::anyhow;
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 use shotcraft_engine::config::{self, LastArea, Settings, State, WindowCaptureStyle};
 use shotcraft_engine::doc::effects::IRect;
 use shotcraft_engine::doc::model::{Background, BgFill, Doc};
@@ -28,6 +28,14 @@ struct Cli {
 
 /// Region in pixels of the chosen display, origin at its top-left corner.
 #[derive(Args, Clone, Copy, Debug, Default)]
+// A partial area used to silently fall back to the interactive selection; require all four
+// coordinates as soon as any one of them is given. No coordinates at all still means "select".
+#[command(group(
+    ArgGroup::new("area")
+        .args(["x", "y", "width", "height"])
+        .multiple(true)
+        .requires_all(["x", "y", "width", "height"]),
+))]
 struct AreaArgs {
     #[arg(long)]
     x: Option<u32>,
@@ -455,5 +463,13 @@ mod tests {
             panic!("countdown arguments do not parse back");
         };
         assert_eq!(area.rect(), Some(rect));
+    }
+
+    /// Half an area must be an error, not an interactive capture with the other half ignored.
+    #[test]
+    fn a_partial_area_is_rejected() {
+        assert!(parse(["capture-area"]).is_some(), "no coordinates means interactive selection");
+        assert!(parse(["capture-area", "--x", "10"]).is_none());
+        assert!(parse(["capture-area", "--width", "300"]).is_none());
     }
 }

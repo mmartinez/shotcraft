@@ -94,24 +94,37 @@ pub fn run() -> anyhow::Result<()> {
 }
 
 impl Daemon {
-    fn init(&mut self) {
-        let settings = Settings::load();
+    /// Rebuild the tray menu from the current shortcuts. Each item's accelerator is a snapshot:
+    /// changing a binding in Settings must replace the menu, not just the global hotkeys.
+    fn build_menu(&mut self, settings: &Settings) -> Menu {
         let menu = Menu::new();
         let shortcuts: HashMap<&str, String> = settings.hotkeys.entries().into_iter().collect();
+        self.menu_cmds.clear();
         for entry in MENU {
-            let added = match entry {
+            match entry {
                 Some((label, cmd)) => {
                     let accel = shortcuts.get(cmd).and_then(|k| k.parse().ok());
                     let item = MenuItem::new(label, true, accel);
-                    self.menu_cmds.insert(item.id().clone(), cmd);
-                    menu.append(&item)
+                    match menu.append(&item) {
+                        Ok(()) => {
+                            self.menu_cmds.insert(item.id().clone(), cmd);
+                        }
+                        Err(e) => eprintln!("tray menu: {e}"),
+                    }
                 }
-                None => menu.append(&PredefinedMenuItem::separator()),
-            };
-            if let Err(e) = added {
-                eprintln!("tray menu: {e}");
+                None => {
+                    if let Err(e) = menu.append(&PredefinedMenuItem::separator()) {
+                        eprintln!("tray menu: {e}");
+                    }
+                }
             }
         }
+        menu
+    }
+
+    fn init(&mut self) {
+        let settings = Settings::load();
+        let menu = self.build_menu(&settings);
         let mut tray = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("ShotCraft");
         if let Some(icon) = theme::app_icon(64).and_then(|(rgba, size)| tray_icon::Icon::from_rgba(rgba, size, size).ok()) {
             tray = tray.with_icon(icon);
@@ -158,7 +171,12 @@ impl Daemon {
         let mtime = Settings::modified();
         if mtime != self.settings_mtime {
             self.settings_mtime = mtime;
-            self.apply_hotkeys(&Settings::load());
+            let settings = Settings::load();
+            self.apply_hotkeys(&settings);
+            let menu = self.build_menu(&settings);
+            if let Some(tray) = &self.tray {
+                tray.set_menu(Some(Box::new(menu)));
+            }
         }
     }
 }

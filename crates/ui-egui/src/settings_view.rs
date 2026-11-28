@@ -2,6 +2,7 @@
 //! the right. Changes are saved immediately; the tray daemon reloads shortcuts on change.
 
 use std::str::FromStr;
+use std::time::{Duration, Instant};
 
 use egui::{
     Align2, Color32, ComboBox, DragValue, FontFamily, FontId, Frame, Key, Margin, Modifiers, Response, RichText, Sense, Stroke, StrokeKind, TextEdit,
@@ -54,6 +55,8 @@ struct SettingsApp {
     shortcut_error: Option<String>,
     /// The last save failure; cleared by the next successful save.
     error: Option<String>,
+    /// Delay the next write after a failure instead of retrying on every frame.
+    save_retry_at: Option<Instant>,
     headers_text: String,
     icon: Option<TextureHandle>,
 }
@@ -70,6 +73,7 @@ pub fn run(tab: Option<String>) -> anyhow::Result<()> {
         recording: None,
         shortcut_error: None,
         error: None,
+        save_retry_at: None,
         icon: theme::app_icon(128).map(|(rgba, size)| {
             let size = size as usize;
             ctx.load_texture("app-icon", egui::ColorImage::from_rgba_unmultiplied([size, size], &rgba), egui::TextureOptions::LINEAR)
@@ -599,15 +603,19 @@ impl eframe::App for SettingsApp {
                 });
             });
         });
-        if self.settings != self.saved {
+        if self.settings != self.saved && self.save_retry_at.is_none_or(|at| Instant::now() >= at) {
             // Only what changed here goes to disk, over the newest settings, so an editor's palette or preset edits survive.
             match self.settings.save_changes(&self.saved) {
                 Ok(merged) => {
                     self.settings = merged.clone();
                     self.saved = merged;
                     self.error = None;
+                    self.save_retry_at = None;
                 }
-                Err(e) => self.error = Some(format!("Could not save settings: {e:#}")),
+                Err(e) => {
+                    self.error = Some(format!("Could not save settings: {e:#}"));
+                    self.save_retry_at = Some(Instant::now() + Duration::from_secs(5));
+                }
             }
         }
     }

@@ -223,9 +223,6 @@ impl eframe::App for QuickAccess {
             .tex
             .get_or_insert_with(|| {
                 let img = image::imageops::thumbnail(&self.image, (MAX_CARD.x * 2.0) as u32, (MAX_CARD.y * 2.0) as u32);
-                let (w, h) = img.dimensions();
-                let k = ((MAX_CARD.x * 2.0) / w as f32).min((MAX_CARD.y * 2.0) / h as f32).min(1.0);
-                let img = if k < 1.0 { image::imageops::thumbnail(&img, (w as f32 * k) as u32, (h as f32 * k) as u32) } else { img };
                 let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
                 ctx.load_texture("quick-thumb", ci, TextureOptions::LINEAR)
             })

@@ -283,19 +283,42 @@ impl Settings {
     }
 }
 
-/// `disk` with every top-level field that `edited` changed relative to `base`.
+/// `disk` with every field that `edited` changed relative to `base`. Nested objects merge too:
+/// changing one hotkey must not discard another hotkey a different window wrote in the meantime.
 fn merge_changes(disk: Settings, base: &Settings, edited: &Settings) -> Result<Settings> {
     let mut out = serde_json::to_value(disk)?;
     if let (Some(out), serde_json::Value::Object(base), serde_json::Value::Object(edited)) =
         (out.as_object_mut(), serde_json::to_value(base)?, serde_json::to_value(edited)?)
     {
-        for (key, value) in edited {
-            if base.get(&key) != Some(&value) {
-                out.insert(key, value);
-            }
-        }
+        merge_changed(out, &base, &edited);
     }
     Ok(serde_json::from_value(out)?)
+}
+
+type JsonMap = serde_json::Map<String, serde_json::Value>;
+
+/// Apply changed keys of `edited` to `out`; recurse when all three sides hold an object.
+fn merge_changed(out: &mut JsonMap, base: &JsonMap, edited: &JsonMap) {
+    for (key, value) in edited {
+        let Some(old) = base.get(key) else {
+            out.insert(key.clone(), value.clone());
+            continue;
+        };
+        if old == value {
+            continue;
+        }
+        let nested =
+            matches!(out.get(key), Some(serde_json::Value::Object(_))) && matches!((old, value), (serde_json::Value::Object(_), serde_json::Value::Object(_)));
+        if nested {
+            if let (Some(serde_json::Value::Object(out_obj)), serde_json::Value::Object(old_obj), serde_json::Value::Object(new_obj)) =
+                (out.get_mut(key), old, value)
+            {
+                merge_changed(out_obj, old_obj, new_obj);
+            }
+        } else {
+            out.insert(key.clone(), value.clone());
+        }
+    }
 }
 
 /// The last selected area, in physical pixels of the monitor it was taken on.
@@ -374,6 +397,18 @@ mod tests {
         let merged = merge_changes(disk, &base, &edited).unwrap();
         assert_eq!(merged.upload.url, "https://example.test/upload");
         assert_eq!(merged.palette.last(), Some(&[1, 2, 3, 255]));
+    }
+
+    #[test]
+    fn merge_keeps_nested_fields_other_windows_changed() {
+        let base = Settings::default();
+        let mut disk = base.clone();
+        disk.hotkeys.capture_area = "Alt+Shift+KeyA".into();
+        let mut edited = base.clone();
+        edited.hotkeys.capture_text = "Alt+Shift+KeyT".into();
+        let merged = merge_changes(disk, &base, &edited).unwrap();
+        assert_eq!(merged.hotkeys.capture_area, "Alt+Shift+KeyA");
+        assert_eq!(merged.hotkeys.capture_text, "Alt+Shift+KeyT");
     }
 
     #[cfg(unix)]
