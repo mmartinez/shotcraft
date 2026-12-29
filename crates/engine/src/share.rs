@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::io::{BufRead, Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use image::RgbaImage;
 
@@ -160,15 +160,26 @@ fn image_data(img: &RgbaImage) -> arboard::ImageData<'_> {
 /// The line `clipboard-serve` prints once it owns the clipboard.
 const CLIPBOARD_READY: &str = "clipboard-ready";
 
-/// How long `clipboard-serve` gets to answer. It gives up on its own well before, unless the display server hangs.
-const SERVE_LIMIT: Duration = Duration::from_secs(15);
+/// How long a copy waits for the one before it, which normally takes a fraction of a second.
+const TURN_LIMIT: Duration = Duration::from_secs(15);
+
+/// How long `clipboard-serve` gets to answer. Only a display server that hangs should need this; it leaves room for
+/// reading a large image from a slow network home.
+const SERVE_LIMIT: Duration = Duration::from_secs(60);
 
 /// Start `clipboard-serve` on `path` and wait until it owns the clipboard, or return its error.
 fn serve_from(kind: &str, path: &Path) -> Result<()> {
+    let deadline = Instant::now() + TURN_LIMIT;
     // One copy at a time until this returns, so that a helper cannot mistake a copy made at the same moment for its own.
     // Some network homes have no locks; a copy there is still worth making.
     let turn = std::fs::File::create(run_dir().join("clipboard.lock"));
-    let _ = turn.as_ref().map(std::fs::File::lock);
+    while turn.as_ref().is_ok_and(|file| matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))) {
+        if Instant::now() >= deadline {
+            let _ = std::fs::remove_file(path);
+            return Err(Error::Other("the clipboard was not set: another copy has not finished".into()));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let mut helper = Watched::start(this_app().args(["clipboard-serve", kind]).arg(path), Stdio::piped())?;
     let (tx, rx) = std::sync::mpsc::channel();
     if let Some(out) = helper.child.stdout.take() {

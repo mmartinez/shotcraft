@@ -116,7 +116,18 @@ fn hosts_see_a_stable_contract() {
     if cfg!(target_os = "linux") {
         let shown = request(&mut stdin, &lines, 23, "tools/call", json!({"name": "show_capture", "arguments": {"id": stored, "view": "pin"}}));
         assert_eq!(shown["isError"], true, "a window that cannot open is not reported as shown: {shown}");
+        // Another copy is still running for this long.
+        const BUSY: Duration = Duration::from_millis(300);
+        std::fs::create_dir_all(dir.join("run")).unwrap();
+        let running = std::fs::File::create(dir.join("run").join("clipboard.lock")).unwrap();
+        running.lock().unwrap();
+        let started = Instant::now();
+        std::thread::spawn(move || {
+            std::thread::sleep(BUSY);
+            drop(running);
+        });
         let copied = request(&mut stdin, &lines, 24, "tools/call", json!({"name": "copy_capture", "arguments": {"id": stored}}));
+        assert!(started.elapsed() >= BUSY, "a copy waits for the one before it: {copied}");
         let reason = copied["content"][0]["text"].as_str().unwrap_or_default();
         assert!(copied["isError"] == true && reason.contains("DISPLAY"), "a clipboard that cannot be reached is not reported as copied: {copied}");
     }
