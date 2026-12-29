@@ -121,10 +121,16 @@ fn nanos() -> u128 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default()
 }
 
-fn temp_file(ext: &str) -> Result<PathBuf> {
+/// Write `bytes` to a new file in the run folder for the clipboard helper. A failed write leaves no file behind.
+fn temp_file(ext: &str, bytes: &[u8]) -> Result<PathBuf> {
     let dir = run_dir();
     std::fs::create_dir_all(&dir)?;
-    Ok(dir.join(format!("clip-{}-{}.{ext}", std::process::id(), nanos())))
+    let path = dir.join(format!("clip-{}-{}.{ext}", std::process::id(), nanos()));
+    if let Err(e) = std::fs::write(&path, bytes) {
+        let _ = std::fs::remove_file(&path);
+        return Err(e.into());
+    }
+    Ok(path)
 }
 
 /// On X11/Wayland the clipboard lives only as long as the owning process, so a detached
@@ -132,10 +138,8 @@ fn temp_file(ext: &str) -> Result<PathBuf> {
 /// Elsewhere the OS keeps the data after we exit.
 pub fn copy_image(img: &RgbaImage) -> Result<()> {
     if cfg!(target_os = "linux") {
-        let path = temp_file("png")?;
         // Not `img.save`: it ignores errors from its last write, so a full disk would leave a cut-off file.
-        std::fs::write(&path, encode(img, ExportFormat::Png, 0)?)?;
-        return serve_from("--image", &path);
+        return serve_from("--image", &temp_file("png", &encode(img, ExportFormat::Png, 0)?)?);
     }
     arboard::Clipboard::new()?.set_image(image_data(img))?;
     Ok(())
@@ -143,9 +147,7 @@ pub fn copy_image(img: &RgbaImage) -> Result<()> {
 
 pub fn copy_text(text: &str) -> Result<()> {
     if cfg!(target_os = "linux") {
-        let path = temp_file("txt")?;
-        std::fs::write(&path, text)?;
-        return serve_from("--text", &path);
+        return serve_from("--text", &temp_file("txt", text.as_bytes())?);
     }
     arboard::Clipboard::new()?.set_text(text)?;
     Ok(())
@@ -268,7 +270,8 @@ fn announce(writer: std::thread::JoinHandle<Result<()>>, owned: impl Fn() -> boo
     } else if !writer.is_finished() {
         return Err(Error::Other("this helper never became the clipboard owner".into()));
     }
-    writer.join().map_err(|_| Error::Other("the clipboard thread panicked".into()))?
+    writer.join().map_err(|_| Error::Other("the clipboard thread panicked".into()))??;
+    if ready { Ok(()) } else { Err(Error::Other("another app took the clipboard first".into())) }
 }
 
 /// Whether arboard uses the Wayland clipboard here. Copies have to go to the clipboard `clipboard_image` reads, because
@@ -285,15 +288,19 @@ fn hold_wayland(path: &Path, mime: &str) -> Result<()> {
     use wl_clipboard_rs::paste;
     let data = std::fs::read(path)?.into_boxed_slice();
     let _ = std::fs::remove_file(path);
-    // The same bytes again under a type no other copy has: once the clipboard lists it, the compositor has taken ours.
-    // An app that picks it pastes the right thing too.
-    let mark = format!("{mime};shotcraft={}-{}", std::process::id(), nanos());
+    let types = || paste::get_mime_types(paste::ClipboardType::Regular, paste::Seat::Unspecified).unwrap_or_default();
+    // The same bytes again under a type the clipboard does not list yet: once it does, the compositor has taken ours.
+    // An app that picks it pastes the right thing too. Two names take turns, because XWayland keeps every name it sees.
+    let mut mark = format!("{mime};shotcraft=1");
+    if types().contains(&mark) {
+        mark = format!("{mime};shotcraft=2");
+    }
     let offer = |data, mime: &str| MimeSource { source: Source::Bytes(data), mime_type: MimeType::Specific(mime.into()) };
     let sources = vec![offer(data.clone(), mime), offer(data, &mark)];
     let mut options = Options::new();
     options.foreground(true);
     let writer = std::thread::spawn(move || options.copy_multi(sources).map_err(|e| Error::Other(format!("clipboard: {e}"))));
-    announce(writer, || paste::get_mime_types(paste::ClipboardType::Regular, paste::Seat::Unspecified).is_ok_and(|types| types.contains(&mark)))
+    announce(writer, || types().contains(&mark))
 }
 
 /// Elsewhere the OS keeps the clipboard after we exit, so one write is all.

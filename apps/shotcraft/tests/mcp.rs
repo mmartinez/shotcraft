@@ -117,7 +117,8 @@ fn hosts_see_a_stable_contract() {
         let shown = request(&mut stdin, &lines, 23, "tools/call", json!({"name": "show_capture", "arguments": {"id": stored, "view": "pin"}}));
         assert_eq!(shown["isError"], true, "a window that cannot open is not reported as shown: {shown}");
         let copied = request(&mut stdin, &lines, 24, "tools/call", json!({"name": "copy_capture", "arguments": {"id": stored}}));
-        assert_eq!(copied["isError"], true, "a clipboard that cannot be reached is not reported as copied: {copied}");
+        let reason = copied["content"][0]["text"].as_str().unwrap_or_default();
+        assert!(copied["isError"] == true && reason.contains("DISPLAY"), "a clipboard that cannot be reached is not reported as copied: {copied}");
     }
 
     drop(stdin);
