@@ -242,12 +242,11 @@ impl eframe::App for QuickAccess {
             })
             .clone();
 
-        let (esc, copy, save) =
-            ctx.input(|i| (i.key_pressed(Key::Escape), i.modifiers.command && i.key_pressed(Key::C), i.modifiers.command && i.key_pressed(Key::S)));
+        let (esc, save) = ctx.input(|i| (i.key_pressed(Key::Escape), i.modifiers.command && i.key_pressed(Key::S)));
         if esc {
             self.close(ctx, true);
         }
-        if copy {
+        if theme::copy_pressed(ctx) {
             self.copy(ctx);
         }
         if save {

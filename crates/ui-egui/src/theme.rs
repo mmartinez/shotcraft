@@ -116,6 +116,12 @@ pub fn pill_button(ui: &mut Ui, text: &str) -> Response {
     ui.add(button)
 }
 
+/// Whether the user pressed Ctrl/Cmd+C. egui sends an event of its own for it and no key press, so
+/// `key_pressed(Key::C)` never sees it.
+pub fn copy_pressed(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.events.contains(&egui::Event::Copy))
+}
+
 /// Run one eframe window for this process with the shared theme, renderer and icon.
 pub fn run<A: eframe::App + 'static>(name: &str, viewport: egui::ViewportBuilder, make: impl FnOnce(&egui::Context) -> A + 'static) -> anyhow::Result<()> {
     let mut viewport = viewport.with_app_id(APP_ID);

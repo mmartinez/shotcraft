@@ -139,7 +139,7 @@ impl eframe::App for Pin {
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
-        if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::C))
+        if theme::copy_pressed(ctx)
             && let Err(e) = share::copy_image(&self.image)
         {
             share::warn("Could not copy the pin", &format!("{e:#}"));
