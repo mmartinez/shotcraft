@@ -172,7 +172,7 @@ fn serve_from(kind: &str, path: &Path) -> Result<()> {
         let _ = std::fs::remove_file(path);
         // The helper reports its own errors. A clean exit means another app took the clipboard before the copy was confirmed.
         if helper.child.wait()?.success() {
-            helper.detach();
+            let _ = std::fs::remove_file(&helper.log);
             return Err(Error::Other("the clipboard was not set: another app took it first".into()));
         }
         return Err(helper.failure("the clipboard was not set"));
