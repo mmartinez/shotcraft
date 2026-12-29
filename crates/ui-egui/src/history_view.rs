@@ -198,7 +198,7 @@ impl eframe::App for HistoryApp {
                             self.selected = Some(e.id.clone());
                         }
                         if resp.double_clicked() {
-                            self.act(&e.id.clone(), "restore");
+                            self.act(&e.id, "restore");
                         }
                         let id = e.id.clone();
                         resp.context_menu(|ui| {

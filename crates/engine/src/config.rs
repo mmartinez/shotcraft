@@ -283,19 +283,26 @@ impl Settings {
     }
 }
 
-/// `disk` with every top-level field that `edited` changed relative to `base`.
+/// `disk` with every top-level field and every single shortcut that `edited` changed relative to `base`.
+/// `upload` is replaced whole: merged field by field, one window's token would go to another window's URL.
 fn merge_changes(disk: Settings, base: &Settings, edited: &Settings) -> Result<Settings> {
     let mut out = serde_json::to_value(disk)?;
-    if let (Some(out), serde_json::Value::Object(base), serde_json::Value::Object(edited)) =
-        (out.as_object_mut(), serde_json::to_value(base)?, serde_json::to_value(edited)?)
-    {
-        for (key, value) in edited {
-            if base.get(&key) != Some(&value) {
-                out.insert(key, value);
-            }
+    merge_fields(&mut out, &serde_json::to_value(base)?, serde_json::to_value(edited)?);
+    Ok(serde_json::from_value(out)?)
+}
+
+fn merge_fields(out: &mut serde_json::Value, base: &serde_json::Value, edited: serde_json::Value) {
+    let serde_json::Value::Object(edited) = edited else { return };
+    for (key, value) in edited {
+        if base[&key] == value {
+            continue;
+        }
+        if key == "hotkeys" {
+            merge_fields(&mut out["hotkeys"], &base["hotkeys"], value);
+        } else {
+            out[&key] = value;
         }
     }
-    Ok(serde_json::from_value(out)?)
 }
 
 /// The last selected area, in physical pixels of the monitor it was taken on.
@@ -374,6 +381,31 @@ mod tests {
         let merged = merge_changes(disk, &base, &edited).unwrap();
         assert_eq!(merged.upload.url, "https://example.test/upload");
         assert_eq!(merged.palette.last(), Some(&[1, 2, 3, 255]));
+    }
+
+    #[test]
+    fn merge_keeps_nested_fields_other_windows_changed() {
+        let base = Settings::default();
+        let mut disk = base.clone();
+        disk.hotkeys.capture_area = "Alt+Shift+KeyA".into();
+        let mut edited = base.clone();
+        edited.hotkeys.capture_text = "Alt+Shift+KeyT".into();
+        let merged = merge_changes(disk, &base, &edited).unwrap();
+        assert_eq!(merged.hotkeys.capture_area, "Alt+Shift+KeyA");
+        assert_eq!(merged.hotkeys.capture_text, "Alt+Shift+KeyT");
+    }
+
+    #[test]
+    fn merge_replaces_upload_as_a_whole() {
+        let mut base = Settings::default();
+        base.upload.url = "https://a.example/upload".into();
+        let mut disk = base.clone();
+        disk.upload.headers = vec!["Authorization: Bearer secret-a".into()];
+        let mut edited = base.clone();
+        edited.upload.url = "https://b.example/upload".into();
+        let merged = merge_changes(disk, &base, &edited).unwrap();
+        assert_eq!(merged.upload.url, "https://b.example/upload");
+        assert!(merged.upload.headers.is_empty());
     }
 
     #[cfg(unix)]

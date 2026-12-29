@@ -63,20 +63,23 @@ impl Pin {
 
     fn menu(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        if ui.button(format!("{}  Copy", icon::COPY)).clicked() {
-            let _ = share::copy_image(&self.image);
+        if ui.button(format!("{}  Copy", icon::COPY)).clicked()
+            && let Err(e) = share::copy_image(&self.image)
+        {
+            share::warn("Could not copy the pin", &format!("{e:#}"));
         }
-        if ui.button(format!("{}  Save As…", icon::DOWNLOAD_SIMPLE)).clicked() {
-            let _ = dialogs::save_as(&self.image, &self.settings);
+        if ui.button(format!("{}  Save As…", icon::DOWNLOAD_SIMPLE)).clicked()
+            && let Err(e) = dialogs::save_as(&self.image, &self.settings)
+        {
+            share::warn("Could not save the pin", &format!("{e:#}"));
         }
         if ui.button(format!("{}  Annotate", icon::PENCIL_SIMPLE)).clicked() {
             match &self.history_id {
                 Some(id) => share::spawn(["open-annotate", "--history", id]),
-                None => {
-                    if let Ok(entry) = history::add(&Doc::new(self.image.clone()), "pin") {
-                        share::spawn(["open-annotate", "--history", &entry.id]);
-                    }
-                }
+                None => match history::add(&Doc::new(self.image.clone()), "pin") {
+                    Ok(entry) => share::spawn(["open-annotate", "--history", &entry.id]),
+                    Err(e) => share::warn("Could not open the pin in the editor", &format!("{e:#}")),
+                },
             }
         }
         ui.separator();
@@ -136,8 +139,10 @@ impl eframe::App for Pin {
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
-        if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::C)) {
-            let _ = share::copy_image(&self.image);
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::C))
+            && let Err(e) = share::copy_image(&self.image)
+        {
+            share::warn("Could not copy the pin", &format!("{e:#}"));
         }
         if ctx.input(|i| i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals)) {
             self.set_zoom(ctx, self.zoom * 1.1);

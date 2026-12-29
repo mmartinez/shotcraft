@@ -76,12 +76,16 @@ impl QuickAccess {
         if self.settings.close_quick_access_after_action {
             self.close(ctx, false);
         } else {
-            self.status = Some((message.to_owned(), Instant::now()));
+            let now = Instant::now();
+            self.last_hover = now;
+            self.status = Some((message.to_owned(), now));
         }
     }
 
     fn fail(&mut self, err: impl Into<anyhow::Error>) {
-        self.status = Some((format!("{:#}", err.into()), Instant::now()));
+        let now = Instant::now();
+        self.last_hover = now;
+        self.status = Some((format!("{:#}", err.into()), now));
     }
 
     fn copy(&mut self, ctx: &egui::Context) {
@@ -210,9 +214,19 @@ impl eframe::App for QuickAccess {
             self.dropped = None;
             self.done(ctx, "Dropped");
         }
-        if let Some((_, rx)) = &self.task
-            && let Ok(result) = rx.try_recv()
-        {
+        let (finished, worker_lost) = match self.task.as_ref() {
+            Some((_, rx)) => match rx.try_recv() {
+                Ok(result) => (Some(result), false),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => (None, true),
+                Err(std::sync::mpsc::TryRecvError::Empty) => (None, false),
+            },
+            None => (None, false),
+        };
+        if worker_lost {
+            self.task = None;
+            self.fail(anyhow::anyhow!("Background task stopped unexpectedly"));
+        }
+        if let Some(result) = finished {
             self.task = None;
             match result {
                 Ok(msg) => self.done(ctx, &msg),
@@ -223,9 +237,6 @@ impl eframe::App for QuickAccess {
             .tex
             .get_or_insert_with(|| {
                 let img = image::imageops::thumbnail(&self.image, (MAX_CARD.x * 2.0) as u32, (MAX_CARD.y * 2.0) as u32);
-                let (w, h) = img.dimensions();
-                let k = ((MAX_CARD.x * 2.0) / w as f32).min((MAX_CARD.y * 2.0) / h as f32).min(1.0);
-                let img = if k < 1.0 { image::imageops::thumbnail(&img, (w as f32 * k) as u32, (h as f32 * k) as u32) } else { img };
                 let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
                 ctx.load_texture("quick-thumb", ci, TextureOptions::LINEAR)
             })
@@ -306,7 +317,7 @@ impl eframe::App for QuickAccess {
         });
 
         let auto = self.settings.quick_access_auto_close;
-        if auto > 0 && self.task.is_none() {
+        if auto > 0 && self.task.is_none() && self.status.is_none() {
             let idle = self.last_hover.max(self.shown).elapsed();
             let limit = Duration::from_secs(auto as u64);
             if idle >= limit {

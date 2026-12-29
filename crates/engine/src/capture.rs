@@ -153,10 +153,10 @@ fn ordered_displays(monitors: &[xcap::Monitor]) -> Vec<&xcap::Monitor> {
     v
 }
 
-pub fn index_of_display(shots: &[MonitorShot], display: usize) -> Option<usize> {
+pub fn index_of_display(shots: &[MonitorShot], display: usize) -> Result<usize> {
     let mut order: Vec<usize> = (0..shots.len()).collect();
     order.sort_by_key(|&i| !shots[i].primary);
-    order.get(display.saturating_sub(1)).copied()
+    display.checked_sub(1).and_then(|i| order.get(i).copied()).ok_or(Error::NoSuchDisplay(display))
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -247,6 +247,16 @@ mod tests {
         let err = clip(IRect { x: 100, y: 0, w: 10, h: 10 }, &img).unwrap_err();
         assert!(matches!(err, Error::AreaOutside { width: 100, height: 50 }), "{err:?}");
         assert_eq!(err.to_string(), "area is outside the image (100×50)");
+    }
+
+    #[test]
+    fn index_of_display_is_one_based_with_primary_first() {
+        let shot = |id, primary| MonitorShot { id, x: 0, y: 0, width: 100, height: 100, scale: 1.0, primary, image: RgbaImage::new(1, 1) };
+        let shots = [shot(1, false), shot(2, true)];
+        assert!(matches!(index_of_display(&shots, 0), Err(Error::NoSuchDisplay(0))));
+        assert_eq!(index_of_display(&shots, 1).unwrap(), 1);
+        assert_eq!(index_of_display(&shots, 2).unwrap(), 0);
+        assert!(matches!(index_of_display(&shots, 3), Err(Error::NoSuchDisplay(3))));
     }
 }
 
