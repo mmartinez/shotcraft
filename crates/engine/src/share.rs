@@ -170,6 +170,11 @@ fn serve_from(kind: &str, path: &Path) -> Result<()> {
     }
     if line.trim_end() != CLIPBOARD_READY {
         let _ = std::fs::remove_file(path);
+        // The helper reports its own errors. A clean exit means another app took the clipboard before the copy was confirmed.
+        if helper.child.wait()?.success() {
+            helper.detach();
+            return Err(Error::Other("the clipboard was not set: another app took it first".into()));
+        }
         return Err(helper.failure("the clipboard was not set"));
     }
     helper.detach();
@@ -270,8 +275,7 @@ fn announce(writer: std::thread::JoinHandle<Result<()>>, owned: impl Fn() -> boo
     } else if !writer.is_finished() {
         return Err(Error::Other("this helper never became the clipboard owner".into()));
     }
-    writer.join().map_err(|_| Error::Other("the clipboard thread panicked".into()))??;
-    if ready { Ok(()) } else { Err(Error::Other("another app took the clipboard first".into())) }
+    writer.join().map_err(|_| Error::Other("the clipboard thread panicked".into()))?
 }
 
 /// Whether arboard uses the Wayland clipboard here. Copies have to go to the clipboard `clipboard_image` reads, because
@@ -290,10 +294,11 @@ fn hold_wayland(path: &Path, mime: &str) -> Result<()> {
     let _ = std::fs::remove_file(path);
     let types = || paste::get_mime_types(paste::ClipboardType::Regular, paste::Seat::Unspecified).unwrap_or_default();
     // The same bytes again under a type the clipboard does not list yet: once it does, the compositor has taken ours.
-    // An app that picks it pastes the right thing too. Two names take turns, because XWayland keeps every name it sees.
-    let mut mark = format!("{mime};shotcraft=1");
+    // An app that picks it pastes the right thing too. The number tells apart copies made at the same moment, and stays
+    // small because XWayland keeps every name it sees.
+    let mut mark = format!("{mime};shotcraft={}", std::process::id() % 1000);
     if types().contains(&mark) {
-        mark = format!("{mime};shotcraft=2");
+        mark.push('b');
     }
     let offer = |data, mime: &str| MimeSource { source: Source::Bytes(data), mime_type: MimeType::Specific(mime.into()) };
     let sources = vec![offer(data.clone(), mime), offer(data, &mark)];
