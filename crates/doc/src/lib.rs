@@ -61,22 +61,30 @@ pub fn write_atomic_all<P: AsRef<Path>, B: AsRef<[u8]>>(files: &[(P, B)]) -> std
 }
 
 /// Rename each temp file over its target. When one cannot be replaced (Windows refuses while another program has it
-/// open), the ones before it are put back, on file systems that have hard links.
+/// open), the ones before it are put back.
 fn replace_all(files: &[(PathBuf, &Path)]) -> std::io::Result<()> {
-    match files {
-        [] => Ok(()),
-        [(tmp, path)] => std::fs::rename(tmp, path),
-        [(tmp, path), rest @ ..] => {
-            let old = tmp.with_extension("old");
-            let _ = std::fs::hard_link(path, &old);
-            let result = std::fs::rename(tmp, path).and_then(|()| replace_all(rest));
-            if result.is_err() {
-                let _ = std::fs::rename(&old, path);
-            }
-            let _ = std::fs::remove_file(&old);
-            result
+    let [(tmp, path), rest @ ..] = files else { return Ok(()) };
+    if rest.is_empty() {
+        return std::fs::rename(tmp, path);
+    }
+    let old = tmp.with_extension("old");
+    let existed = std::fs::exists(path)?;
+    // A link costs nothing, but not every file system has them (exFAT).
+    let kept = if existed { std::fs::hard_link(path, &old).or_else(|_| std::fs::copy(path, &old).map(|_| ())) } else { Ok(()) };
+    if let Err(e) = kept.and_then(|()| std::fs::rename(tmp, path)) {
+        let _ = std::fs::remove_file(&old);
+        return Err(e);
+    }
+    let result = replace_all(rest);
+    if result.is_err() {
+        let undone = if existed { std::fs::rename(&old, path) } else { std::fs::remove_file(path) };
+        if undone.is_err() {
+            // `old` may be the only copy left.
+            return result;
         }
     }
+    let _ = std::fs::remove_file(&old);
+    result
 }
 
 #[cfg(test)]
@@ -98,13 +106,13 @@ mod tests {
     #[test]
     fn files_that_belong_together_are_all_replaced_or_none() {
         let dir = std::env::temp_dir().join(format!("shotcraft-together-{}", std::process::id()));
-        let (file, folder) = (dir.join("file"), dir.join("folder"));
+        let [file, added, folder] = ["file", "added", "folder"].map(|name| dir.join(name));
         // A file cannot replace a folder that is not empty.
         std::fs::create_dir_all(folder.join("inside")).unwrap();
         std::fs::write(&file, b"old").unwrap();
-        assert!(write_atomic_all(&[(&file, b"new"), (&folder, b"new")]).is_err());
+        assert!(write_atomic_all(&[(&file, b"new"), (&added, b"new"), (&folder, b"new")]).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"old", "a file replaced before the failure is put back");
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "no other files stay");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "one added before it is removed, like the temp files");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

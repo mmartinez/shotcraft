@@ -227,7 +227,6 @@ mod tests {
         assert!(update(id, &large).is_err() && add(&large, "test").is_err(), "a save that does not fit is reported");
         assert_eq!(load_image(id).unwrap(), render::flatten(&small).unwrap(), "the old image stays");
         assert_eq!((load_doc(id).unwrap(), get(id).as_ref()), (small.clone(), Some(&stored)), "so do the old project and size");
-        assert_eq!(std::fs::read_dir(entry_dir(id)).unwrap().count(), 3, "no temp files stay");
         assert_eq!(std::fs::read_dir(history_dir()).unwrap().count(), 1, "a failed capture leaves no folder behind");
 
         let fits = framed(8.0);
@@ -235,7 +234,7 @@ mod tests {
         let (entry, image) = (get(id).unwrap(), load_image(id).unwrap());
         assert_eq!((load_doc(id).unwrap(), (entry.width, entry.height)), (fits.clone(), image.dimensions()), "a save that fits replaces them all");
         assert_eq!(image, render::flatten(&fits).unwrap());
-
+        assert_eq!(std::fs::read_dir(entry_dir(id)).unwrap().count(), 3, "no temp files stay after either");
         std::fs::remove_file(entry_dir(id).join("meta.json")).unwrap();
         update(id, &small).unwrap();
         assert_eq!(load_doc(id).unwrap(), small, "an entry without meta.json can still be edited");
