@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Template: packaging/macos/package.sh substitutes @VERSION@ (full, such as 0.1.0-beta.2, which Finder
-     shows) and @NUMERIC_VERSION@ (such as 0.1.102, which macOS compares; see packaging/env.sh). -->
+<!-- Template: packaging/macos/package.sh substitutes @VERSION@ (such as 0.1.0-beta.2) and @NUMERIC_VERSION@
+     (such as 0.1.102: the version keys take plain numbers only, see packaging/env.sh). -->
 <plist version="1.0">
 <dict>
   <key>CFBundleDevelopmentRegion</key>
@@ -21,7 +21,7 @@
   <key>CFBundleSignature</key>
   <string>????</string>
   <key>CFBundleShortVersionString</key>
-  <string>@VERSION@</string>
+  <string>@NUMERIC_VERSION@</string>
   <key>CFBundleVersion</key>
   <string>@NUMERIC_VERSION@</string>
   <key>CFBundleGetInfoString</key>
