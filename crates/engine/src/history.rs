@@ -9,7 +9,7 @@ use image::RgbaImage;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::config::{ExportFormat, history_dir, run_dir};
+use crate::config::{ExportFormat, history_dir, run_dir, write_json};
 use crate::doc::model::Doc;
 use crate::doc::{render, write_atomic_all};
 use crate::share::encode;
@@ -82,7 +82,8 @@ pub fn add(doc: &Doc, kind: &str) -> Result<Entry> {
     let flat = render::flatten(doc)?;
     let id = create_unique_dir(&history_dir(), &new_id())?;
     let entry = Entry { id, created: chrono::Utc::now().timestamp(), kind: kind.into(), width: flat.width(), height: flat.height() };
-    let saved = save_files(&entry.id, doc, &flat, Some(&entry));
+    // meta.json comes last, because the entry is listed as soon as it is there.
+    let saved = save_files(&entry.id, doc, &flat, None).and_then(|()| write_json(&entry_dir(&entry.id).join("meta.json"), &entry));
     if saved.is_err() {
         // A folder without meta.json is never listed, so nothing else would remove it.
         let _ = std::fs::remove_dir_all(entry_dir(&entry.id));
