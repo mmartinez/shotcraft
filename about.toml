@@ -31,3 +31,24 @@ ignore-build-dependencies = true
 ignore-dev-dependencies = true
 private = { ignore = true }
 workarounds = ["rustls"]
+
+# These LICENSE files join several licenses, which cargo-about cannot split: it would print generic texts without
+# the copyright notices the licenses require us to ship. When a checksum stops matching, cargo-about warns and goes
+# back to the generic texts, so read the new file and update the entry.
+[aws-lc-rs.clarify]
+license = "ISC AND (Apache-2.0 OR ISC)"
+
+[[aws-lc-rs.clarify.files]]
+path = "LICENSE"
+license = "ISC"
+start = "Copyright Amazon.com, Inc."
+checksum = "521866e2216954bc5395af1de0adfc9e760d13bb51bd94a2df5d336e59ccb3c5"
+
+# The whole file, because its notices for BoringSSL, OpenSSL and others come before the license texts.
+[aws-lc-sys.clarify]
+license = "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)"
+
+[[aws-lc-sys.clarify.files]]
+path = "LICENSE"
+license = "ISC"
+checksum = "728536b4160e051f86d7c9c388f704866b3d512cd7df97ac3516c65279523c4e"
