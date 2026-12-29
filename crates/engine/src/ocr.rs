@@ -5,6 +5,7 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use aws_lc_rs::digest;
 use image::RgbaImage;
 use ocrs::{ImageSource, OcrEngine, OcrEngineParams};
 
@@ -34,7 +35,7 @@ fn ocr_err(e: impl std::fmt::Display) -> Error {
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    ring::digest::digest(&ring::digest::SHA256, bytes).as_ref().iter().map(|b| format!("{b:02x}")).collect()
+    digest::digest(&digest::SHA256, bytes).as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn ensure_models() -> Result<[PathBuf; 2]> {
@@ -109,4 +110,15 @@ pub fn extract(img: &RgbaImage, keep_linebreaks: bool) -> Result<String> {
         return Ok(codes.join("\n"));
     }
     recognize(img, keep_linebreaks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The FIPS 180 example. A different digest or format would reject the real models on every use.
+    #[test]
+    fn model_checksums_are_lowercase_sha256() {
+        assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
 }

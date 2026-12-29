@@ -30,4 +30,4 @@ targets = [
 ignore-build-dependencies = true
 ignore-dev-dependencies = true
 private = { ignore = true }
-workarounds = ["ring", "rustls"]
+workarounds = ["rustls"]

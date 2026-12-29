@@ -4596,6 +4596,7 @@ name = "shotcraft-engine"
 version = "0.1.0-beta.1"
 dependencies = [
  "arboard",
+ "aws-lc-rs",
  "chrono",
  "dirs",
  "emath",
@@ -4603,7 +4604,6 @@ dependencies = [
  "image",
  "objc2-core-graphics",
  "ocrs",
- "ring",
  "rqrr",
  "rten",
  "schemars",

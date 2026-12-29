@@ -20,6 +20,8 @@ shotcraft-ui-egui = { path = "crates/ui-egui" }
 # external
 anyhow = "1"
 arboard = "3.7"
+# Already in the tree through rustls; used for SHA-256 of the OCR models.
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 base64 = "0.23"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4", features = ["derive"] }
@@ -36,8 +38,6 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 ocrs = "0.13"
 raw-window-handle = "0.6"
 rfd = "0.17"
-# Already in the tree through rustls; used for SHA-256 of the OCR models.
-ring = "0.17"
 rmcp = { version = "3.5", features = ["transport-io"] }
 rqrr = "0.11"
 # ocrs disables rten's default features; the published ocrs models are ONNX files.
