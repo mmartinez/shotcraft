@@ -6975,9 +6975,9 @@ Used by:
 - syn 2.0.119
 - syn 3.0.10
 - thiserror-impl 1.0.69
-- thiserror-impl 2.0.21
+- thiserror-impl 2.0.27
 - thiserror 1.0.69
-- thiserror 2.0.21
+- thiserror 2.0.27
 - typeid 1.0.3
 - unicode-ident 1.0.27
 - utf8-zero 0.8.1
