@@ -159,8 +159,7 @@ const CLIPBOARD_READY: &str = "clipboard-ready";
 
 /// Start `clipboard-serve` on `path` and wait until it owns the clipboard, or return its error.
 fn serve_from(kind: &str, path: &Path) -> Result<()> {
-    // `hold` proves ownership through the X server, but arboard picks the Wayland clipboard when it sees this variable.
-    let mut helper = Watched::start(this_app().args(["clipboard-serve", kind]).arg(path).env_remove("WAYLAND_DISPLAY"), Stdio::piped())?;
+    let mut helper = Watched::start(this_app().args(["clipboard-serve", kind]).arg(path), Stdio::piped())?;
     let mut line = String::new();
     if let Some(out) = helper.child.stdout.take() {
         // The ready line, or nothing when the helper exits first.
@@ -176,6 +175,12 @@ fn serve_from(kind: &str, path: &Path) -> Result<()> {
 
 /// Body of the `clipboard-serve` helper: take the clipboard, tell `serve_from`, then own it until someone else does.
 pub fn serve_clipboard(image: Option<&Path>, text: Option<&Path>) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if let Some((path, mime)) = image.map(|path| (path, "image/png")).or(text.map(|path| (path, "text/plain;charset=utf-8")))
+        && wayland_clipboard()
+    {
+        return hold_wayland(path, mime);
+    }
     if let Some(path) = image {
         let img = image::open(path)?.into_rgba8();
         let _ = std::fs::remove_file(path);
@@ -258,6 +263,49 @@ fn hold(clip: Clip) -> Result<()> {
     writer.join().map_err(|_| Error::Other("the clipboard thread panicked".into()))?
 }
 
+/// Whether arboard uses the Wayland clipboard here. Copies have to go to the clipboard `clipboard_image` reads, because
+/// a compositor may not pass one on to the other.
+#[cfg(target_os = "linux")]
+fn wayland_clipboard() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some() && wl_clipboard_rs::utils::is_primary_selection_supported().is_ok()
+}
+
+/// `hold` for the Wayland clipboard, which takes the file's bytes as they are.
+#[cfg(target_os = "linux")]
+fn hold_wayland(path: &Path, mime: &'static str) -> Result<()> {
+    use std::io::Read as _;
+    use wl_clipboard_rs::{copy, paste};
+    let data = std::fs::read(path)?;
+    let _ = std::fs::remove_file(path);
+    let copied = data.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let taken = tx.clone();
+    let writer = std::thread::spawn(move || {
+        let mut options = copy::Options::new();
+        options.foreground(true);
+        let done = options.copy(copy::Source::Bytes(data.into()), copy::MimeType::Specific(mime.into()));
+        let _ = tx.send(done.map_err(|e| Error::Other(format!("clipboard: {e}"))));
+    });
+    // The copy does not say when the compositor has taken it, so paste until our bytes come back. That runs in a
+    // thread, because the app that owned the clipboard until now may never answer.
+    std::thread::spawn(move || {
+        let pasted = || {
+            let (mut pipe, _) = paste::get_contents(paste::ClipboardType::Regular, paste::Seat::Unspecified, paste::MimeType::Specific(mime)).ok()?;
+            let mut bytes = Vec::new();
+            pipe.read_to_end(&mut bytes).ok()?;
+            Some(bytes)
+        };
+        while pasted().as_ref() != Some(&copied) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = taken.send(Ok(()));
+    });
+    rx.recv_timeout(Duration::from_secs(5)).map_err(|_| Error::Other("this helper never became the clipboard owner".into()))??;
+    let mut out = std::io::stdout();
+    let _ = writeln!(out, "{CLIPBOARD_READY}").and_then(|()| out.flush());
+    writer.join().map_err(|_| Error::Other("the clipboard thread panicked".into()))
+}
+
 /// Elsewhere the OS keeps the clipboard after we exit, so one write is all.
 #[cfg(not(target_os = "linux"))]
 fn hold(clip: Clip) -> Result<()> {
@@ -265,21 +313,7 @@ fn hold(clip: Clip) -> Result<()> {
     Ok(())
 }
 
-/// The image on the clipboard. Copies go through X11 (see `serve_from`), so in a Wayland session the `clipboard-read`
-/// helper reads there too: arboard here would read the Wayland clipboard, which can still hold an older image.
 pub fn clipboard_image() -> Result<RgbaImage> {
-    if cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some() {
-        let path = temp_file("png")?;
-        let mut helper = Watched::start(this_app().arg("clipboard-read").arg(&path).env_remove("WAYLAND_DISPLAY"), Stdio::null())?;
-        let done = helper.child.wait()?.success();
-        let img = image::open(&path);
-        let _ = std::fs::remove_file(&path);
-        if !done {
-            return Err(helper.failure("the clipboard was not read"));
-        }
-        helper.detach();
-        return Ok(img?.into_rgba8());
-    }
     let data = arboard::Clipboard::new()?.get_image().map_err(|_| Error::Other("the clipboard has no image".into()))?;
     RgbaImage::from_raw(data.width as u32, data.height as u32, data.bytes.into_owned()).ok_or_else(|| Error::Other("bad clipboard image".into()))
 }

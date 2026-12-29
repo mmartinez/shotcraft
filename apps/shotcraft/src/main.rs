@@ -158,11 +158,6 @@ enum Cmd {
         #[arg(long)]
         text: Option<PathBuf>,
     },
-    /// Save the clipboard's image to a PNG file.
-    #[command(hide = true)]
-    ClipboardRead {
-        path: PathBuf,
-    },
     #[command(hide = true)]
     Countdown {
         #[arg(long)]
@@ -178,8 +173,8 @@ fn main() {
     let cli = Cli::parse();
     let cmd = cli.cmd.unwrap_or(Cmd::Daemon);
     // A toast that fails must not launch another toast: without a display that would never end.
-    // The MCP host reports the server's failures; a toast would surprise the human. So does the caller of `clipboard-read`.
-    let toast_on_error = !matches!(cmd, Cmd::Notify { .. } | Cmd::Mcp | Cmd::ClipboardRead { .. });
+    // The MCP host reports the server's failures; a toast would surprise the human.
+    let toast_on_error = !matches!(cmd, Cmd::Notify { .. } | Cmd::Mcp);
     // A bug in one mode must end with a message, not a silent crash; the panic hook has already printed details.
     let result =
         std::panic::catch_unwind(AssertUnwindSafe(|| dispatch(cmd))).unwrap_or_else(|panic| Err(anyhow!("internal error: {}", panic_message(&*panic))));
@@ -280,7 +275,6 @@ fn dispatch(cmd: Cmd) -> anyhow::Result<()> {
         Cmd::Mcp => mcp::run(),
         Cmd::Notify { title, body, warning } => notify::run(title, body.or_else(|| std::env::var(share::NOTIFY_BODY_ENV).ok()).unwrap_or_default(), warning),
         Cmd::ClipboardServe { image, text } => Ok(share::serve_clipboard(image.as_deref(), text.as_deref())?),
-        Cmd::ClipboardRead { path } => Ok(share::clipboard_image()?.save(path)?),
         Cmd::Countdown { monitor_id, area, action } => {
             let rect = area.rect().ok_or_else(|| anyhow!("countdown needs an area"))?;
             if !scrolling::countdown(monitor_id, rect, settings.timer_seconds)? {
