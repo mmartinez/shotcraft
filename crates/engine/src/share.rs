@@ -265,7 +265,21 @@ fn hold(clip: Clip) -> Result<()> {
     Ok(())
 }
 
+/// The image on the clipboard. Copies go through X11 (see `serve_from`), so in a Wayland session the `clipboard-read`
+/// helper reads there too: arboard here would read the Wayland clipboard, which can still hold an older image.
 pub fn clipboard_image() -> Result<RgbaImage> {
+    if cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        let path = temp_file("png")?;
+        let mut helper = Watched::start(this_app().arg("clipboard-read").arg(&path).env_remove("WAYLAND_DISPLAY"), Stdio::null())?;
+        let done = helper.child.wait()?.success();
+        let img = image::open(&path);
+        let _ = std::fs::remove_file(&path);
+        if !done {
+            return Err(helper.failure("the clipboard was not read"));
+        }
+        helper.detach();
+        return Ok(img?.into_rgba8());
+    }
     let data = arboard::Clipboard::new()?.get_image().map_err(|_| Error::Other("the clipboard has no image".into()))?;
     RgbaImage::from_raw(data.width as u32, data.height as u32, data.bytes.into_owned()).ok_or_else(|| Error::Other("bad clipboard image".into()))
 }
