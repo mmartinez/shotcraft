@@ -69,13 +69,11 @@ fn replace_all(files: &[(PathBuf, &Path)]) -> std::io::Result<()> {
     }
     let old = tmp.with_extension("old");
     let existed = std::fs::exists(path)?;
-    // A link costs nothing, but not every file system has them (exFAT).
-    let kept = if existed { std::fs::hard_link(path, &old).or_else(|_| std::fs::copy(path, &old).map(|_| ())) } else { Ok(()) };
-    if let Err(e) = kept.and_then(|()| std::fs::rename(tmp, path)) {
-        let _ = std::fs::remove_file(&old);
-        return Err(e);
+    if existed {
+        // A second name for the old file. Where the file system has no links (exFAT), the file steps aside instead.
+        std::fs::hard_link(path, &old).or_else(|_| std::fs::rename(path, &old))?;
     }
-    let result = replace_all(rest);
+    let result = std::fs::rename(tmp, path).and_then(|()| replace_all(rest));
     if result.is_err() {
         let undone = if existed { std::fs::rename(&old, path) } else { std::fs::remove_file(path) };
         if undone.is_err() {
