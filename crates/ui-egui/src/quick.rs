@@ -76,12 +76,16 @@ impl QuickAccess {
         if self.settings.close_quick_access_after_action {
             self.close(ctx, false);
         } else {
-            self.status = Some((message.to_owned(), Instant::now()));
+            let now = Instant::now();
+            self.last_hover = now;
+            self.status = Some((message.to_owned(), now));
         }
     }
 
     fn fail(&mut self, err: impl Into<anyhow::Error>) {
-        self.status = Some((format!("{:#}", err.into()), Instant::now()));
+        let now = Instant::now();
+        self.last_hover = now;
+        self.status = Some((format!("{:#}", err.into()), now));
     }
 
     fn copy(&mut self, ctx: &egui::Context) {
@@ -313,7 +317,7 @@ impl eframe::App for QuickAccess {
         });
 
         let auto = self.settings.quick_access_auto_close;
-        if auto > 0 && self.task.is_none() {
+        if auto > 0 && self.task.is_none() && self.status.is_none() {
             let idle = self.last_hover.max(self.shown).elapsed();
             let limit = Duration::from_secs(auto as u64);
             if idle >= limit {
