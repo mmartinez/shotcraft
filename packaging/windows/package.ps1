@@ -11,7 +11,7 @@
   Nothing is code-signed yet, so SmartScreen warns on first run.
 
   Needs Rust (MSVC toolchain and the target; arm64 builds cross-compile with the MSVC ARM64 build
-  tools) and WiX v5: dotnet tool install --global wix --version 5.0.2
+  tools and clang-cl) and WiX v5: dotnet tool install --global wix --version 5.0.2
 
 .EXAMPLE
   pwsh packaging/windows/package.ps1 -Arch x64
