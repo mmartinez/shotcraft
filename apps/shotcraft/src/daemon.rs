@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
-use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{TrayIcon, TrayIconBuilder};
 use winit::application::ApplicationHandler;
 use winit::event::{StartCause, WindowEvent};
@@ -29,7 +29,6 @@ struct Daemon {
     manager: Option<GlobalHotKeyManager>,
     registered: Vec<HotKey>,
     hotkey_cmds: HashMap<u32, &'static str>,
-    menu_cmds: HashMap<MenuId, &'static str>,
     settings_mtime: Option<SystemTime>,
     next_check: Instant,
     _lock: File,
@@ -84,7 +83,6 @@ pub fn run() -> anyhow::Result<()> {
         manager: None,
         registered: Vec::new(),
         hotkey_cmds: HashMap::new(),
-        menu_cmds: HashMap::new(),
         settings_mtime: None,
         next_check: Instant::now(),
         _lock: lock,
@@ -96,27 +94,20 @@ pub fn run() -> anyhow::Result<()> {
 impl Daemon {
     /// Rebuild the tray menu from the current shortcuts. Each item's accelerator is a snapshot:
     /// changing a binding in Settings must replace the menu, not just the global hotkeys.
-    fn build_menu(&mut self, settings: &Settings) -> Menu {
+    fn build_menu(settings: &Settings) -> Menu {
         let menu = Menu::new();
         let shortcuts: HashMap<&str, String> = settings.hotkeys.entries().into_iter().collect();
-        self.menu_cmds.clear();
         for entry in MENU {
-            match entry {
+            let added = match entry {
                 Some((label, cmd)) => {
                     let accel = shortcuts.get(cmd).and_then(|k| k.parse().ok());
-                    let item = MenuItem::new(label, true, accel);
-                    match menu.append(&item) {
-                        Ok(()) => {
-                            self.menu_cmds.insert(item.id().clone(), cmd);
-                        }
-                        Err(e) => eprintln!("tray menu: {e}"),
-                    }
+                    let item = MenuItem::with_id(cmd, label, true, accel);
+                    menu.append(&item)
                 }
-                None => {
-                    if let Err(e) = menu.append(&PredefinedMenuItem::separator()) {
-                        eprintln!("tray menu: {e}");
-                    }
-                }
+                None => menu.append(&PredefinedMenuItem::separator()),
+            };
+            if let Err(e) = added {
+                eprintln!("tray menu: {e}");
             }
         }
         menu
@@ -124,7 +115,7 @@ impl Daemon {
 
     fn init(&mut self) {
         let settings = Settings::load();
-        let menu = self.build_menu(&settings);
+        let menu = Self::build_menu(&settings);
         let mut tray = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("ShotCraft");
         if let Some(icon) = theme::app_icon(64).and_then(|(rgba, size)| tray_icon::Icon::from_rgba(rgba, size, size).ok()) {
             tray = tray.with_icon(icon);
@@ -173,7 +164,7 @@ impl Daemon {
             self.settings_mtime = mtime;
             let settings = Settings::load();
             self.apply_hotkeys(&settings);
-            let menu = self.build_menu(&settings);
+            let menu = Self::build_menu(&settings);
             if let Some(tray) = &self.tray {
                 tray.set_menu(Some(Box::new(menu)));
             }
@@ -201,10 +192,10 @@ impl ApplicationHandler<UserEvent> for Daemon {
                 }
             }
             UserEvent::Hotkey(_) => {}
-            UserEvent::Menu(e) => match self.menu_cmds.get(&e.id).copied() {
-                Some("quit") => event_loop.exit(),
-                Some(cmd) => share::spawn([cmd]),
-                None => {}
+            UserEvent::Menu(e) => match e.id.as_ref() {
+                "quit" => event_loop.exit(),
+                cmd if MENU.iter().flatten().any(|&(_, c)| c == cmd) => share::spawn([cmd]),
+                _ => {}
             },
         }
     }

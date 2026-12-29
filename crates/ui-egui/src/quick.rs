@@ -210,9 +210,19 @@ impl eframe::App for QuickAccess {
             self.dropped = None;
             self.done(ctx, "Dropped");
         }
-        if let Some((_, rx)) = &self.task
-            && let Ok(result) = rx.try_recv()
-        {
+        let (finished, worker_lost) = match self.task.as_ref() {
+            Some((_, rx)) => match rx.try_recv() {
+                Ok(result) => (Some(result), false),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => (None, true),
+                Err(std::sync::mpsc::TryRecvError::Empty) => (None, false),
+            },
+            None => (None, false),
+        };
+        if worker_lost {
+            self.task = None;
+            self.fail(anyhow::anyhow!("Background task stopped unexpectedly"));
+        }
+        if let Some(result) = finished {
             self.task = None;
             match result {
                 Ok(msg) => self.done(ctx, &msg),

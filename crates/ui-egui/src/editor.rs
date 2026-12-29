@@ -279,11 +279,28 @@ impl Editor {
         Ok(render::resize_percent(&render::flatten(&self.doc)?, self.export_percent))
     }
 
+    /// Update the history copy if this edit came from history; returns the error message on failure.
+    fn try_sync_history(&self) -> Option<String> {
+        let id = self.history_id.as_deref()?;
+        history::update(id, &self.doc).err().map(|e| format!("{e:#}"))
+    }
+
     /// False only when the history copy could not be written.
     fn sync_history(&mut self) -> bool {
-        let Some(id) = self.history_id.clone() else { return true };
-        let r = history::update(&id, &self.doc);
-        self.report(r).is_some()
+        if let Some(err) = self.try_sync_history() {
+            self.flash(err);
+            false
+        } else {
+            true
+        }
+    }
+
+    /// Sync history after a completed user action and report both the action and any history failure.
+    fn flash_after_sync(&mut self, msg: impl std::fmt::Display) {
+        match self.try_sync_history() {
+            None => self.flash(msg.to_string()),
+            Some(err) => self.flash(format!("{msg} (history not updated: {err})")),
+        }
     }
 
     /// Apply one settings change to the newest settings on disk, so it can't undo another window's edits.
@@ -296,8 +313,8 @@ impl Editor {
 
     fn copy(&mut self) {
         let r = self.export_image().and_then(|img| share::copy_image(&img));
-        if self.report(r).is_some() && self.sync_history() {
-            self.flash("Copied to clipboard");
+        if self.report(r).is_some() {
+            self.flash_after_sync("Copied to clipboard");
         }
     }
 
@@ -311,21 +328,17 @@ impl Editor {
             return;
         }
         let r = self.export_image().and_then(|img| share::save_default(&img, &self.settings));
-        if let Some(path) = self.report(r)
-            && self.sync_history()
-        {
+        if let Some(path) = self.report(r) {
             self.saved_revision = self.revision;
-            self.flash(format!("Saved {}", path.display()));
+            self.flash_after_sync(format!("Saved {}", path.display()));
         }
     }
 
     fn save_as(&mut self) {
         let r = self.export_image().and_then(|img| dialogs::save_as(&img, &self.settings));
-        if let Some(Some(path)) = self.report(r)
-            && self.sync_history()
-        {
+        if let Some(Some(path)) = self.report(r) {
             self.saved_revision = self.revision;
-            self.flash(format!("Saved {}", path.display()));
+            self.flash_after_sync(format!("Saved {}", path.display()));
         }
     }
 
@@ -457,7 +470,7 @@ impl Editor {
         }) else {
             return;
         };
-        if old != text {
+        if !old.is_empty() && old != text {
             self.checkpoint();
         }
         if text.trim().is_empty() {
@@ -591,7 +604,10 @@ impl Editor {
             self.touch();
         }
         if pressed(Key::Escape) {
-            self.picking_color = false;
+            if self.picking_color {
+                self.picking_color = false;
+                return;
+            }
             if self.crop.is_some() {
                 self.crop = None;
                 self.touch();
@@ -626,6 +642,7 @@ impl Editor {
 
     fn enter_crop(&mut self) {
         self.commit_text();
+        self.picking_color = false;
         self.crop = Some(CropState { rect: self.doc.content_rect(), aspect: None, drag: None });
         self.selected = None;
         self.touch();

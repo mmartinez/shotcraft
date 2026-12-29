@@ -111,10 +111,7 @@ pub fn run(mode: Mode, preset: Option<Preset>) -> anyhow::Result<Option<Outcome>
     let mut sel = None;
     if let Some(p) = preset {
         if let Some(d) = p.display {
-            let Some(i) = capture::index_of_display(&monitors, d) else {
-                anyhow::bail!("there is no display {d} (displays are numbered from 1, primary first)");
-            };
-            root = i;
+            root = capture::index_of_display(&monitors, d)?;
         }
         if let Some(rect) = p.rect {
             let m = &monitors[root];
@@ -368,8 +365,7 @@ impl OverlayApp {
                     }
                 }
                 Drag::Handle { index, opposite } => {
-                    // Only the corner handles (0, 2, 4, 6) use the aspect-constrained point.
-                    let corner = matches!(index, 0 | 2 | 4 | 6).then(|| self.apply_aspect(opposite, px, shift));
+                    let corner = self.apply_aspect(opposite, px, shift);
                     if let Some(s) = &mut self.sel {
                         let r = s.rect;
                         // Edge handles move one axis; `opposite` is the fixed edge's midpoint.
@@ -378,7 +374,7 @@ impl OverlayApp {
                             5 => (pos2(r.min.x, px.y), pos2(r.max.x, opposite.y)),
                             3 => (pos2(opposite.x, r.min.y), pos2(px.x, r.max.y)),
                             7 => (pos2(px.x, r.min.y), pos2(opposite.x, r.max.y)),
-                            _ => (opposite, corner.unwrap_or(opposite)),
+                            _ => (opposite, corner),
                         };
                         s.rect = Rect::from_two_pos(a, b).intersect(bounds);
                     }

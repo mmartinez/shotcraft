@@ -255,7 +255,7 @@ fn dispatch(cmd: Cmd) -> anyhow::Result<()> {
                     let shot = capture::capture_monitor(None, area.display)?;
                     copy_text_from(&capture::crop(&shot.image, capture::clip(rect, &shot.image)?), keep)
                 }
-                None => overlay_flow(Mode::Text, None, None, &settings),
+                None => overlay_flow(Mode::Text, area.display.map(|d| overlay::Preset { display: Some(d), rect: None }), None, &settings),
             }
         }
         Cmd::OpenAnnotate { filepath, history } => {
