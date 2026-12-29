@@ -246,15 +246,22 @@ fn hold(clip: Clip) -> Result<()> {
         clip.write(cb.set().wait())?;
         Ok(())
     });
-    let mut owned = false;
+    announce(writer, || owner().filter(|&window| window != x11rb::NONE).and_then(pid_of) == Some(this_process))
+}
+
+/// Print the ready line once `owned` sees this helper's copy on the clipboard, then wait for `writer`, which ends when
+/// another app takes the clipboard.
+#[cfg(target_os = "linux")]
+fn announce(writer: std::thread::JoinHandle<Result<()>>, owned: impl Fn() -> bool) -> Result<()> {
+    let mut ready = false;
     for _ in 0..OWNER_POLLS {
-        owned = owner().filter(|&window| window != x11rb::NONE).and_then(pid_of) == Some(this_process);
-        if owned || writer.is_finished() {
+        ready = owned();
+        if ready || writer.is_finished() {
             break;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    if owned {
+    if ready {
         let mut out = std::io::stdout();
         let _ = writeln!(out, "{CLIPBOARD_READY}").and_then(|()| out.flush());
     } else if !writer.is_finished() {
@@ -272,42 +279,20 @@ fn wayland_clipboard() -> bool {
 
 /// `hold` for the Wayland clipboard, which takes the file's bytes as they are.
 #[cfg(target_os = "linux")]
-fn hold_wayland(path: &Path, mime: &'static str) -> Result<()> {
-    use std::io::Read as _;
-    use wl_clipboard_rs::{copy, paste};
-    let data = std::fs::read(path)?;
+fn hold_wayland(path: &Path, mime: &str) -> Result<()> {
+    use wl_clipboard_rs::copy::{MimeSource, MimeType, Options, Source};
+    use wl_clipboard_rs::paste;
+    let data = std::fs::read(path)?.into_boxed_slice();
     let _ = std::fs::remove_file(path);
-    let copied = std::sync::Arc::new(data.clone());
-    let (tx, rx) = std::sync::mpsc::channel();
-    let failed = tx.clone();
-    let writer = std::thread::spawn(move || {
-        let mut options = copy::Options::new();
-        options.foreground(true);
-        if let Err(e) = options.copy(copy::Source::Bytes(data.into()), copy::MimeType::Specific(mime.into())) {
-            let _ = failed.send(Err(Error::Other(format!("clipboard: {e}"))));
-        }
-    });
-    // The copy does not say when the compositor has taken it, so paste until our bytes come back. Each try has its own
-    // thread, because an early one can still reach the app that owned the clipboard before us, which may never answer.
-    let mut result = Err(Error::Other("this helper never became the clipboard owner".into()));
-    for _ in 0..OWNER_POLLS {
-        if let Ok(outcome) = rx.recv_timeout(Duration::from_millis(10)) {
-            result = outcome;
-            break;
-        }
-        let (taken, copied) = (tx.clone(), copied.clone());
-        std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let offer = paste::get_contents(paste::ClipboardType::Regular, paste::Seat::Unspecified, paste::MimeType::Specific(mime));
-            if offer.is_ok_and(|(mut pipe, _)| pipe.read_to_end(&mut bytes).is_ok()) && bytes == *copied {
-                let _ = taken.send(Ok(()));
-            }
-        });
-    }
-    result?;
-    let mut out = std::io::stdout();
-    let _ = writeln!(out, "{CLIPBOARD_READY}").and_then(|()| out.flush());
-    writer.join().map_err(|_| Error::Other("the clipboard thread panicked".into()))
+    // The same bytes again under a type no other copy has: once the clipboard lists it, the compositor has taken ours.
+    // An app that picks it pastes the right thing too.
+    let mark = format!("{mime};shotcraft={}-{}", std::process::id(), nanos());
+    let offer = |data, mime: &str| MimeSource { source: Source::Bytes(data), mime_type: MimeType::Specific(mime.into()) };
+    let sources = vec![offer(data.clone(), mime), offer(data, &mark)];
+    let mut options = Options::new();
+    options.foreground(true);
+    let writer = std::thread::spawn(move || options.copy_multi(sources).map_err(|e| Error::Other(format!("clipboard: {e}"))));
+    announce(writer, || paste::get_mime_types(paste::ClipboardType::Regular, paste::Seat::Unspecified).is_ok_and(|types| types.contains(&mark)))
 }
 
 /// Elsewhere the OS keeps the clipboard after we exit, so one write is all.
