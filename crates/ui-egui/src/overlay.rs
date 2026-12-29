@@ -446,18 +446,18 @@ impl OverlayApp {
         const SIZE: f32 = 120.0;
         let img = &self.monitors[m].image;
         let (cx, cy) = (px.x.floor() as i32, px.y.floor() as i32);
-        let mut ci = ColorImage::new([CELLS as usize, CELLS as usize], vec![Color32::BLACK; (CELLS * CELLS) as usize]);
+        let mut pixels = vec![Color32::BLACK; (CELLS * CELLS) as usize];
         for dy in 0..CELLS {
             for dx in 0..CELLS {
                 let (x, y) = (cx + dx - CELLS / 2, cy + dy - CELLS / 2);
                 if x >= 0 && y >= 0 && (x as u32) < img.width() && (y as u32) < img.height() {
                     let [r, g, b, _] = img.get_pixel(x as u32, y as u32).0;
-                    ci.pixels[(dy * CELLS + dx) as usize] = Color32::from_rgb(r, g, b);
+                    pixels[(dy * CELLS + dx) as usize] = Color32::from_rgb(r, g, b);
                 }
             }
         }
-        let center = ci.pixels[(CELLS / 2 * CELLS + CELLS / 2) as usize];
-        let tex = ctx.load_texture("magnifier", ci, TextureOptions::NEAREST);
+        let center = pixels[(CELLS / 2 * CELLS + CELLS / 2) as usize];
+        let tex = ctx.load_texture("magnifier", ColorImage::new([CELLS as usize, CELLS as usize], pixels), TextureOptions::NEAREST);
         let mut origin = p + vec2(24.0, 24.0);
         if origin.x + SIZE > screen.right() {
             origin.x = p.x - 24.0 - SIZE;
@@ -485,7 +485,7 @@ impl OverlayApp {
 
     fn all_in_one_bar(&mut self, ctx: &egui::Context, m: usize, screen: Rect) {
         let anchor = pos2(screen.center().x, screen.bottom() - 110.0);
-        egui::Area::new(Id::new(("all-in-one", m))).fixed_pos(anchor).pivot(Align2::CENTER_CENTER).order(egui::Order::Foreground).show(ctx, |ui| {
+        egui::Area::new(Id::unique(("all-in-one", m))).fixed_pos(anchor).pivot(Align2::CENTER_CENTER).order(egui::Order::Foreground).show(ctx, |ui| {
             theme::hud_frame().show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let has_sel = self.sel.is_some();
@@ -518,9 +518,9 @@ impl OverlayApp {
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             let (mut w, mut h) = self.size_text.clone();
-                            let wr = ui.add(egui::TextEdit::singleline(&mut w).desired_width(52.0).horizontal_align(egui::Align::Center));
+                            let wr = ui.add(egui::TextEdit::singleline(&mut w).desired_width(52.0).align(Align2::CENTER_CENTER));
                             ui.label(egui::RichText::new("×").color(theme::HUD_MUTED));
-                            let hr = ui.add(egui::TextEdit::singleline(&mut h).desired_width(52.0).horizontal_align(egui::Align::Center));
+                            let hr = ui.add(egui::TextEdit::singleline(&mut h).desired_width(52.0).align(Align2::CENTER_CENTER));
                             if wr.changed() || hr.changed() {
                                 self.size_text = (w.clone(), h.clone());
                                 if let (Ok(w), Ok(h), Some(s)) = (w.parse::<f32>(), h.parse::<f32>(), &mut self.sel) {

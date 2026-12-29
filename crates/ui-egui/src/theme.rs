@@ -99,7 +99,7 @@ pub fn tool_button(ui: &mut Ui, icon: &str, caption: Option<&str>, selected: boo
 /// Round icon button used on top of screenshots (quick access corners).
 pub fn round_button(ui: &mut Ui, center: egui::Pos2, icon: &str, id: &str) -> Response {
     let rect = egui::Rect::from_center_size(center, Vec2::splat(28.0));
-    let resp = ui.interact(rect, ui.id().with(id), Sense::click());
+    let resp = ui.interact(rect, ui.scope_id().with(id), Sense::click());
     let fill = if resp.hovered() { Color32::from_rgb(60, 60, 66) } else { Color32::from_rgba_premultiplied(30, 30, 34, 230) };
     ui.painter().circle_filled(rect.center(), 14.0, fill);
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon, FontId::proportional(15.0), Color32::WHITE);

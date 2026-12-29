@@ -249,7 +249,7 @@ impl eframe::App for Session {
             let (rect, _) = ui.allocate_exact_size(avail, egui::Sense::hover());
             ui.painter().rect_filled(rect, 8, Color32::from_black_alpha(90));
             if let Some(tex) = &self.preview_tex {
-                let s = tex.size_vec2();
+                let s = tex.resolution_vec2();
                 let k = (rect.width() / s.x).min(rect.height() / s.y);
                 // Bottom-aligned: the newest rows stay visible.
                 let r = Rect::from_min_size(pos2(rect.center().x - s.x * k / 2.0, rect.bottom() - s.y * k), s * k);

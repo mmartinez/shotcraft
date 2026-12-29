@@ -4,8 +4,8 @@
 use std::str::FromStr;
 
 use egui::{
-    Align2, Color32, ComboBox, DragValue, FontFamily, FontId, Frame, Key, Margin, Modifiers, Response, RichText, Sense, Stroke, StrokeKind, TextEdit,
-    TextureHandle, Ui, WidgetInfo, WidgetType, vec2,
+    Align2, Color32, ComboBox, DragValue, FontFamily, FontId, Frame, Key, Margin, Modifiers, Response, RichText, Role, Sense, Stroke, StrokeKind, TextEdit,
+    TextureHandle, Ui, WidgetInfo, vec2,
 };
 use egui_phosphor::regular as icon;
 use global_hotkey::hotkey::HotKey;
@@ -267,7 +267,7 @@ fn switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
         *on = !*on;
         response.mark_changed();
     }
-    response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, ui.is_enabled(), *on, label));
+    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), *on, label));
     if ui.is_rect_visible(rect) {
         let t = ui.ctx().animate_bool_responsive(response.id, *on);
         let off = ui.visuals().text_color().gamma_multiply(if response.hovered() { 0.4 } else { 0.28 });
@@ -316,7 +316,7 @@ fn shortcut_keys(ui: &mut Ui, binding: &str, name: &str) -> Response {
     let galleys: Vec<_> = keys.iter().map(|k| ui.painter().layout_no_wrap((*k).to_owned(), font.clone(), text)).collect();
     let width = galleys.iter().map(|g| g.size().x + 2.0 * PAD).sum::<f32>() + GAP * galleys.len().saturating_sub(1) as f32 + 8.0;
     let (rect, response) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), format!("{name} shortcut: {}", keys.join(" "))));
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), format!("{name} shortcut: {}", keys.join(" "))));
     let visuals = ui.visuals();
     let painter = ui.painter();
     if response.hovered() {
@@ -338,7 +338,7 @@ fn shortcut_keys(ui: &mut Ui, binding: &str, name: &str) -> Response {
 /// Sidebar entry: icon and title, left-aligned, tinted when selected.
 fn nav_item(ui: &mut Ui, glyph: &str, label: &str, selected: bool) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
-    response.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, ui.is_enabled(), selected, label));
+    response.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), selected, label));
     let visuals = ui.visuals();
     let fill = if selected {
         theme::ACCENT.gamma_multiply(if visuals.dark_mode { 0.3 } else { 0.15 })
