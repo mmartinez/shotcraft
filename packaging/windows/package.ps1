@@ -39,8 +39,10 @@ foreach ($line in Get-Content (Join-Path $Root 'Cargo.toml')) {
   if ($inPkg -and $line -match '^\s*version\s*=\s*"([^"]+)"') { $Version = $Matches[1]; break }
 }
 if (-not $Version) { throw 'could not read [workspace.package] version from Cargo.toml' }
-# MSI ProductVersion is numeric (major.minor.build), so a pre-release tag is dropped there.
-$MsiVersion = ($Version -split '-')[0]
+# Windows Installer only compares plain numbers, so the last one also ranks the betas (NUMERIC_VERSION in env.sh).
+if ($Version -notmatch '^(\d+\.\d+)\.(\d+)(?:-beta\.(\d{1,2}))?$') { throw "no number for version $Version, only for X.Y.Z and X.Y.Z-beta.N" }
+$rank = if ($Matches[3]) { 100 + [int]$Matches[3] } else { 900 }
+$MsiVersion = '{0}.{1}' -f $Matches[1], ([int]$Matches[2] * 1000 + $rank)
 
 $Target = switch ($Arch) { 'x64' { 'x86_64-pc-windows-msvc' } 'arm64' { 'aarch64-pc-windows-msvc' } }
 $Dist = if ($env:DIST) { $env:DIST } else { Join-Path $Root 'dist\release' }
@@ -99,7 +101,7 @@ $w.Flush()
 $Msi = Join-Path $Dist "shotcraft-$Version-windows-$Arch.msi"
 Invoke-Native 'wix build' {
   wix build (Join-Path $PSScriptRoot 'shotcraft.wxs') -arch $Arch `
-    -d "Version=$MsiVersion" -d "BinDir=$Stage" -d "DocDir=$DocDir" -d "IconPath=$Ico" -o $Msi
+    -d "Version=$MsiVersion" -d "FullVersion=$Version" -d "BinDir=$Stage" -d "DocDir=$DocDir" -d "IconPath=$Ico" -o $Msi
 }
 Invoke-Native 'wix msi validate' { wix msi validate $Msi -intermediateFolder (Join-Path $Stage 'msi-validation') }
 # wix writes debug symbols (.wixpdb) next to the MSI; keep them out of the release assets.
