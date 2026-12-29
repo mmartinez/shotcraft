@@ -159,7 +159,8 @@ const CLIPBOARD_READY: &str = "clipboard-ready";
 
 /// Start `clipboard-serve` on `path` and wait until it owns the clipboard, or return its error.
 fn serve_from(kind: &str, path: &Path) -> Result<()> {
-    let mut helper = Watched::start(this_app().args(["clipboard-serve", kind]).arg(path), Stdio::piped())?;
+    // `hold` proves ownership through the X server, but arboard picks the Wayland clipboard when it sees this variable.
+    let mut helper = Watched::start(this_app().args(["clipboard-serve", kind]).arg(path).env_remove("WAYLAND_DISPLAY"), Stdio::piped())?;
     let mut line = String::new();
     if let Some(out) = helper.child.stdout.take() {
         // The ready line, or nothing when the helper exits first.
