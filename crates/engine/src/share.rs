@@ -48,6 +48,12 @@ where
     launch(this_app().args(args));
 }
 
+/// Whether a mode launched now may record the screen. macOS keeps telling a running process "no" after the
+/// user has allowed it, so this asks through a new one.
+pub fn screen_access() -> bool {
+    this_app().arg("screen-access").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+}
+
 /// A launched mode whose failure we report. Its stderr goes to a file in the run folder, not a pipe: a
 /// child that outlives us would hold a caller's pipe open, and writing into one we closed would fail its `eprintln!`.
 struct Watched {

@@ -15,8 +15,8 @@ use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::WindowId;
 
-use shotcraft_engine::config::{Settings, run_dir};
-use shotcraft_engine::share;
+use shotcraft_engine::config::{Settings, State, run_dir};
+use shotcraft_engine::{capture, share};
 use shotcraft_ui_egui::theme;
 
 enum UserEvent {
@@ -130,6 +130,9 @@ impl Daemon {
         }
         self.apply_hotkeys(&settings);
         self.settings_mtime = Settings::modified();
+        if !State::load().welcomed || !capture::screen_access() {
+            share::spawn(["welcome"]);
+        }
     }
 
     fn apply_hotkeys(&mut self, settings: &Settings) {

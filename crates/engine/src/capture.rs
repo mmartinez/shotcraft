@@ -84,6 +84,30 @@ fn shoot(m: &xcap::Monitor) -> Result<MonitorShot> {
     Ok(MonitorShot { id: m.id()?, x, y, width, height, scale, primary: m.is_primary().unwrap_or(false), image })
 }
 
+/// Whether the OS lets this app see other apps' windows. Only macOS restricts that, and a process that starts
+/// without the permission keeps getting "no"; `share::screen_access` asks again.
+pub fn screen_access() -> bool {
+    #[cfg(target_os = "macos")]
+    return objc2_core_graphics::CGPreflightScreenCaptureAccess();
+    #[cfg(not(target_os = "macos"))]
+    true
+}
+
+/// Ask for that permission: macOS lists the app in System Settings and, the first time, shows its prompt.
+pub fn request_screen_access() {
+    #[cfg(target_os = "macos")]
+    objc2_core_graphics::CGRequestScreenCaptureAccess();
+}
+
+/// Without the permission macOS hands out pictures of the bare desktop, so stop before taking one.
+fn require_screen_access() -> Result<()> {
+    if screen_access() {
+        return Ok(());
+    }
+    request_screen_access();
+    Err(Error::NoScreenAccess)
+}
+
 fn capture_image(m: &xcap::Monitor) -> Result<RgbaImage> {
     #[cfg(target_os = "linux")]
     if !x11::wayland_session()
@@ -91,7 +115,8 @@ fn capture_image(m: &xcap::Monitor) -> Result<RgbaImage> {
     {
         return Ok(image);
     }
-    m.capture_image().map_err(Error::ScreenRecording)
+    require_screen_access()?;
+    Ok(m.capture_image()?)
 }
 
 pub fn capture_monitors() -> Result<Vec<MonitorShot>> {
@@ -213,6 +238,7 @@ pub fn list_windows() -> Vec<WinInfo> {
 
 pub fn capture_window(id: u32) -> Result<RgbaImage> {
     let win = xcap::Window::all()?.into_iter().find(|w| w.id().ok() == Some(id)).ok_or_else(|| Error::Other(format!("window {id} is gone")))?;
+    require_screen_access()?;
     Ok(win.capture_image()?)
 }
 

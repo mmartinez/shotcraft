@@ -153,7 +153,7 @@ fn key_label(part: &str) -> &str {
     }
 }
 
-fn medium(size: f32) -> FontId {
+pub(crate) fn medium(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(fonts::MEDIUM_FAMILY.into()))
 }
 
@@ -162,7 +162,7 @@ fn help_font() -> FontId {
 }
 
 /// A titled box of rows, like the grouped lists of the platform settings apps.
-fn group(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Rows<'_>)) {
+pub(crate) fn group(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Rows<'_>)) {
     ui.add_space(18.0);
     if !title.is_empty() {
         ui.label(RichText::new(title).font(medium(13.0)).color(ui.visuals().weak_text_color()));
@@ -199,8 +199,24 @@ fn banner(ui: &mut Ui, glyph: &str, color: Color32, text: &str) {
         });
 }
 
+pub(crate) fn on_wayland() -> bool {
+    cfg!(target_os = "linux") && std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t.eq_ignore_ascii_case("wayland"))
+}
+
+/// On Wayland, say that the shortcuts do not work there.
+pub(crate) fn wayland_banner(ui: &mut Ui) {
+    if on_wayland() {
+        banner(
+            ui,
+            icon::INFO,
+            theme::ACCENT,
+            "These shortcuts need an X11 session. On Wayland, bind your desktop's own shortcuts to commands such as shotcraft capture-area.",
+        );
+    }
+}
+
 /// The rows of one group, separated by hairlines.
-struct Rows<'a> {
+pub(crate) struct Rows<'a> {
     ui: &'a mut Ui,
     first: bool,
 }
@@ -215,7 +231,7 @@ impl Rows<'_> {
 
     /// Label and optional help line on the left, `control` on the right. The control side lays out right to left,
     /// so its first widget ends up rightmost.
-    fn row<R>(&mut self, label: &str, help: Option<&str>, control: impl FnOnce(&mut Ui) -> R) -> R {
+    pub(crate) fn row<R>(&mut self, label: &str, help: Option<&str>, control: impl FnOnce(&mut Ui) -> R) -> R {
         self.divider();
         let ui = &mut *self.ui;
         let label_height = ui.text_style_height(&egui::TextStyle::Body);
@@ -305,8 +321,8 @@ fn copy_button(ui: &mut Ui, text: &str, what: &str) {
     }
 }
 
-/// A stored shortcut drawn as key caps; clicking it records a new one.
-fn shortcut_keys(ui: &mut Ui, binding: &str, name: &str) -> Response {
+/// A stored shortcut drawn as key caps that can be clicked.
+pub(crate) fn shortcut_keys(ui: &mut Ui, binding: &str, name: &str) -> Response {
     const PAD: f32 = 7.0;
     const GAP: f32 = 4.0;
     const CAP_HEIGHT: f32 = 21.0;
@@ -386,14 +402,7 @@ impl SettingsApp {
     }
 
     fn shortcuts(&mut self, ui: &mut Ui) {
-        if cfg!(target_os = "linux") && std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t.eq_ignore_ascii_case("wayland")) {
-            banner(
-                ui,
-                icon::INFO,
-                theme::ACCENT,
-                "These shortcuts need an X11 session. On Wayland, bind your desktop's own shortcuts to commands such as shotcraft capture-area.",
-            );
-        }
+        wayland_banner(ui);
         if let Some(row) = self.recording {
             let captured = ui.ctx().input(|i| {
                 i.events.iter().find_map(|e| match e {

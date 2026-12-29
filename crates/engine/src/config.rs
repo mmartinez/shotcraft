@@ -321,6 +321,8 @@ pub struct State {
     pub last_area: Option<LastArea>,
     /// History ids of Quick Access Overlays closed without an action, most recent last.
     pub recently_closed: Vec<String>,
+    /// The user has seen the welcome window and closed it.
+    pub welcomed: bool,
 }
 
 impl State {

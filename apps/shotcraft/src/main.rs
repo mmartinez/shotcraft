@@ -17,7 +17,7 @@ use shotcraft_engine::doc::model::{Background, BgFill, Doc};
 use shotcraft_engine::{capture, history, ocr, share};
 use shotcraft_ui_egui::overlay::{self, Mode, Outcome};
 use shotcraft_ui_egui::pin::{self, ImageSource};
-use shotcraft_ui_egui::{dialogs, editor, history_view, notify, quick, scrolling, settings_view};
+use shotcraft_ui_egui::{dialogs, editor, history_view, notify, quick, scrolling, settings_view, welcome};
 
 #[derive(Parser)]
 #[command(name = "shotcraft", version, about = "Capture, annotate, redact and share screenshots.")]
@@ -147,6 +147,12 @@ enum Cmd {
         #[arg(long)]
         tab: Option<String>,
     },
+    /// First steps: the permission macOS asks for, the shortcuts and where the icon is.
+    #[command(hide = true)]
+    Welcome,
+    /// Exits with 0 if ShotCraft may record the screen.
+    #[command(hide = true)]
+    ScreenAccess,
     /// Serve the Model Context Protocol on stdin/stdout so AI agents can capture, read and share screenshots.
     Mcp,
     #[command(hide = true)]
@@ -188,7 +194,9 @@ fn main() {
         std::panic::catch_unwind(AssertUnwindSafe(|| dispatch(cmd))).unwrap_or_else(|panic| Err(anyhow!("internal error: {}", panic_message(&*panic))));
     if let Err(err) = result {
         eprintln!("shotcraft: {err:#}");
-        if toast_on_error {
+        if matches!(err.downcast_ref(), Some(shotcraft_engine::Error::NoScreenAccess)) {
+            share::spawn(["welcome"]);
+        } else if toast_on_error {
             share::warn("Something went wrong", &format!("{err:#}"));
         }
         std::process::exit(1);
@@ -282,6 +290,8 @@ fn dispatch(cmd: Cmd) -> anyhow::Result<()> {
             quick::run(id)
         }
         Cmd::OpenSettings { tab } => settings_view::run(tab),
+        Cmd::Welcome => welcome::run(),
+        Cmd::ScreenAccess => std::process::exit(i32::from(!capture::screen_access())),
         Cmd::Mcp => mcp::run(),
         Cmd::Notify { title, body, warning } => notify::run(title, body.or_else(|| std::env::var(share::NOTIFY_BODY_ENV).ok()).unwrap_or_default(), warning),
         Cmd::ClipboardServe { image, text } => Ok(share::serve_clipboard(image.as_deref(), text.as_deref())?),
@@ -449,7 +459,7 @@ mod tests {
     fn shortcut_and_menu_commands_exist() {
         let shortcuts = Settings::default().hotkeys.entries().into_iter().map(|(cmd, _)| cmd);
         let menu = daemon::MENU.into_iter().flatten().map(|(_, cmd)| cmd).filter(|&cmd| cmd != "quit");
-        for cmd in shortcuts.chain(menu) {
+        for cmd in shortcuts.chain(menu).chain(["welcome", "screen-access"]) {
             assert!(parse([cmd]).is_some(), "`{cmd}` is not a subcommand");
         }
     }

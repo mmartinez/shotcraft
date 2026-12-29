@@ -150,7 +150,7 @@ where
 async fn blocking<T: Send + 'static>(op: impl FnOnce() -> shotcraft_engine::Result<T> + Send + 'static) -> Result<T, String> {
     match tokio::task::spawn_blocking(op).await {
         Ok(Ok(value)) => Ok(value),
-        Ok(Err(err @ Error::ScreenRecording(_))) => Err(format!("{err:#} The permission belongs to the app that started `shotcraft mcp`.")),
+        Ok(Err(err @ Error::NoScreenAccess)) => Err(format!("{err:#} The permission belongs to the app that started `shotcraft mcp`.")),
         Ok(Err(err)) => Err(format!("{err:#}")),
         Err(join) => Err(match join.try_into_panic() {
             Ok(panic) => format!("internal error: {}", crate::panic_message(&*panic)),

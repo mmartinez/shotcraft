@@ -1,5 +1,5 @@
 //! egui windows for ShotCraft. Each public module's `run` owns one process's window(s):
-//! the capture overlay, editor, Quick Access, pin, scrolling capture, history and settings.
+//! the capture overlay, editor, Quick Access, pin, scrolling capture, history, settings and the welcome window.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub mod dialogs;
@@ -14,3 +14,4 @@ pub mod quick;
 pub mod scrolling;
 pub mod settings_view;
 pub mod theme;
+pub mod welcome;

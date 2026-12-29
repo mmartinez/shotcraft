@@ -16,3 +16,15 @@ pub fn raise_all_windows() {
 
 #[cfg(not(target_os = "macos"))]
 pub fn raise_all_windows() {}
+
+/// Open the System Settings page where the user turns on Screen Recording.
+#[cfg(target_os = "macos")]
+pub fn open_screen_recording_settings() {
+    let page = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
+    if let Err(e) = std::process::Command::new("open").arg(page).spawn() {
+        eprintln!("cannot open System Settings: {e}");
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn open_screen_recording_settings() {}
