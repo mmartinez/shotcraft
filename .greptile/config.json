@@ -1,0 +1,3 @@
+{
+  "excludeAuthors": ["renovate[bot]", "pre-commit-ci[bot]", "github-actions[bot]", "allcontributors[bot]"]
+}
