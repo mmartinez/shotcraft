@@ -92,10 +92,13 @@ pub fn add(doc: &Doc, kind: &str) -> Result<Entry> {
 
 /// Write an entry's files together, so a save that fails leaves the old ones as they were.
 fn save_files(id: &str, doc: &Doc, flat: &RgbaImage, entry: Option<&Entry>) -> Result<()> {
-    let mut files = vec![(image_path(id), encode(flat, ExportFormat::Png, 0)?), (project_path(id), doc.to_project()?)];
+    let mut files = Vec::new();
     if let Some(entry) = entry {
         files.push((entry_dir(id).join("meta.json"), serde_json::to_vec_pretty(entry)?));
     }
+    files.push((image_path(id), encode(flat, ExportFormat::Png, 0)?));
+    // The largest file goes last, because the old contents of the others are read first in case they are put back.
+    files.push((project_path(id), doc.to_project()?));
     Ok(write_atomic_all(&files)?)
 }
 
