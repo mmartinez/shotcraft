@@ -14,12 +14,12 @@ workspace = true
 [dependencies]
 shotcraft-doc = { workspace = true }
 arboard = { workspace = true }
+aws-lc-rs = { workspace = true }
 chrono = { workspace = true }
 dirs = { workspace = true }
 emath = { workspace = true }
 image = { workspace = true }
 ocrs = { workspace = true }
-ring = { workspace = true }
 rqrr = { workspace = true }
 rten = { workspace = true }
 schemars = { workspace = true }

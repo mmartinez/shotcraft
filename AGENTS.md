@@ -79,7 +79,7 @@ cargo test --workspace --locked
 CI also type-checks the workspace (`cargo check`) with the `rust-version` in `Cargo.toml` (the egui crates set that floor); raise it in the same change as code that needs a newer compiler.
 
 Linux build packages are listed in the README's Building section; CI installs the same list.
-For platform-specific code, also check the other targets, for example with `cargo-zigbuild clippy --target aarch64-apple-darwin` (ring's C code needs a cross C toolchain, which zig provides; `cargo zigbuild` only builds).
+For platform-specific code, also check the other targets, for example with `cargo-zigbuild clippy --target aarch64-apple-darwin` (the TLS library's C code needs a cross C toolchain, which zig provides; `cargo zigbuild` only builds).
 
 ## Verifying UI changes
 
