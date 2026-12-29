@@ -9,9 +9,9 @@ use image::RgbaImage;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::config::{ExportFormat, history_dir, run_dir, write_json};
+use crate::config::{ExportFormat, history_dir, run_dir};
 use crate::doc::model::Doc;
-use crate::doc::{render, write_atomic};
+use crate::doc::{render, write_atomic_all};
 use crate::share::encode;
 use crate::{Error, Result};
 
@@ -82,7 +82,7 @@ pub fn add(doc: &Doc, kind: &str) -> Result<Entry> {
     let flat = render::flatten(doc)?;
     let id = create_unique_dir(&history_dir(), &new_id())?;
     let entry = Entry { id, created: chrono::Utc::now().timestamp(), kind: kind.into(), width: flat.width(), height: flat.height() };
-    let saved = save_files(&entry.id, doc, &flat).and_then(|()| write_json(&entry_dir(&entry.id).join("meta.json"), &entry));
+    let saved = save_files(&entry, doc, &flat);
     if saved.is_err() {
         // A folder without meta.json is never listed, so nothing else would remove it.
         let _ = std::fs::remove_dir_all(entry_dir(&entry.id));
@@ -90,12 +90,15 @@ pub fn add(doc: &Doc, kind: &str) -> Result<Entry> {
     saved.map(|()| entry)
 }
 
-/// Write an entry's project and image. Each replaces the old file in one step, so on a full disk the old one stays.
-/// The project goes first, because the image can be rendered from it again.
-fn save_files(id: &str, doc: &Doc, flat: &RgbaImage) -> Result<()> {
-    doc.save_project(&project_path(id))?;
-    write_atomic(&image_path(id), &encode(flat, ExportFormat::Png, 0)?)?;
-    Ok(())
+/// Write an entry's files together, so a save that does not fit on the disk leaves the old ones as they were.
+/// The image is replaced first: if another program has it open, Windows refuses, and nothing has changed yet.
+fn save_files(entry: &Entry, doc: &Doc, flat: &RgbaImage) -> Result<()> {
+    let files = [
+        (image_path(&entry.id), encode(flat, ExportFormat::Png, 0)?),
+        (project_path(&entry.id), doc.to_project()?),
+        (entry_dir(&entry.id).join("meta.json"), serde_json::to_vec_pretty(entry)?),
+    ];
+    Ok(write_atomic_all(&files)?)
 }
 
 /// Create `root/base`, or `base-1`, `base-2`… when taken, and return the name. Creation is exclusive:
@@ -116,12 +119,10 @@ fn create_unique_dir(root: &Path, base: &str) -> Result<String> {
 /// Replace an entry's project and image after editing.
 pub fn update(id: &str, doc: &Doc) -> Result<()> {
     let flat = render::flatten(doc)?;
-    save_files(id, doc, &flat)?;
+    let mut entry = find(&HistoryId::parse(id)?)?;
+    (entry.width, entry.height) = flat.dimensions();
+    save_files(&entry, doc, &flat)?;
     let _ = std::fs::remove_file(entry_dir(id).join("thumb.png"));
-    if let Some(mut entry) = get(id) {
-        (entry.width, entry.height) = flat.dimensions();
-        write_json(&entry_dir(id).join("meta.json"), &entry)?;
-    }
     Ok(())
 }
 
@@ -205,11 +206,11 @@ mod tests {
     /// Runs itself again with its own home and a cap on the size of every file, which stands in for a full disk.
     #[cfg(unix)]
     #[test]
-    fn a_full_disk_leaves_no_broken_image() {
+    fn a_full_disk_changes_nothing() {
         const CHILD: &str = "SHOTCRAFT_TEST_FULL_DISK";
         if std::env::var_os(CHILD).is_none() {
             let home = std::env::temp_dir().join(format!("shotcraft-full-disk-{}", std::process::id()));
-            let run = r#"trap "" XFSZ; ulimit -f 8; exec "$0" --exact history::tests::a_full_disk_leaves_no_broken_image"#;
+            let run = r#"trap "" XFSZ; ulimit -f 8; exec "$0" --exact history::tests::a_full_disk_changes_nothing"#;
             let test = std::env::current_exe().unwrap();
             let out = std::process::Command::new("sh").args(["-c", run]).arg(test).env("SHOTCRAFT_HOME", &home).env(CHILD, "1").output().unwrap();
             std::fs::remove_dir_all(&home).ok();
@@ -218,12 +219,22 @@ mod tests {
             return;
         }
         let small = Doc::new(RgbaImage::from_pixel(4, 4, image::Rgba([200, 30, 30, 255])));
-        let id = add(&small, "test").unwrap().id;
+        let stored = add(&small, "test").unwrap();
+        let id = &stored.id;
         // A wide background makes a large image out of a small project, so only the image does not fit.
-        let large = Doc { background: Some(Background { padding: 300.0, ..Default::default() }), ..small.clone() };
-        assert!(update(&id, &large).is_err() && add(&large, "test").is_err(), "a save that does not fit is reported");
-        assert_eq!(load_image(&id).unwrap(), render::flatten(&small).unwrap(), "the old image stays");
+        let framed = |padding| Doc { background: Some(Background { padding, ..Default::default() }), ..small.clone() };
+        let large = framed(300.0);
+        assert!(update(id, &large).is_err() && add(&large, "test").is_err(), "a save that does not fit is reported");
+        assert_eq!(load_image(id).unwrap(), render::flatten(&small).unwrap(), "the old image stays");
+        assert_eq!((load_doc(id).unwrap(), get(id).as_ref()), (small.clone(), Some(&stored)), "so do the old project and size");
+        assert_eq!(std::fs::read_dir(entry_dir(id)).unwrap().count(), 3, "no temp files stay");
         assert_eq!(std::fs::read_dir(history_dir()).unwrap().count(), 1, "a failed capture leaves no folder behind");
+
+        let fits = framed(8.0);
+        update(id, &fits).unwrap();
+        let (entry, image) = (get(id).unwrap(), load_image(id).unwrap());
+        assert_eq!((load_doc(id).unwrap(), (entry.width, entry.height)), (fits.clone(), image.dimensions()), "a save that fits replaces them all");
+        assert_eq!(image, render::flatten(&fits).unwrap());
     }
 
     #[test]

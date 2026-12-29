@@ -497,9 +497,14 @@ impl Doc {
     }
 
     pub fn save_project(&self, path: &Path) -> Result<()> {
-        let file = ProjectFile { format: PROJECT_FORMAT.into(), version: PROJECT_VERSION, doc: self.clone() };
-        crate::write_atomic(path, &serde_json::to_vec(&file)?)?;
+        crate::write_atomic(path, &self.to_project()?)?;
         Ok(())
+    }
+
+    /// The contents of a project file.
+    pub fn to_project(&self) -> Result<Vec<u8>> {
+        let file = ProjectFile { format: PROJECT_FORMAT.into(), version: PROJECT_VERSION, doc: self.clone() };
+        Ok(serde_json::to_vec(&file)?)
     }
 
     pub fn load_project(path: &Path) -> Result<Self> {

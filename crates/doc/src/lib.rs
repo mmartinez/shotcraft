@@ -32,17 +32,30 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// Replace `path` with `bytes` in one step: write a fresh temp file next to it, then rename it over.
 /// The temp file is created exclusively, so a file or symlink planted at its name is never written through.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    write_atomic_all(&[(path, bytes)])
+}
+
+/// `write_atomic` for files that belong together: none is replaced until all the new ones are on disk, so a full disk
+/// changes nothing.
+pub fn write_atomic_all<P: AsRef<Path>, B: AsRef<[u8]>>(files: &[(P, B)]) -> std::io::Result<()> {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or_default();
-    let tmp = path.with_file_name(format!(".{name}.{}-{nanos}.tmp", std::process::id()));
-    let result = std::fs::File::options()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)
-        .and_then(|mut file| file.write_all(bytes).and_then(|()| file.sync_all()))
-        .and_then(|()| std::fs::rename(&tmp, path));
+    let mut written = Vec::with_capacity(files.len());
+    let result = files
+        .iter()
+        .try_for_each(|(path, bytes)| {
+            let path = path.as_ref();
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let tmp = path.with_file_name(format!(".{name}.{}-{nanos}.tmp", std::process::id()));
+            let mut file = std::fs::File::options().write(true).create_new(true).open(&tmp)?;
+            written.push((tmp, path));
+            file.write_all(bytes.as_ref())?;
+            file.sync_all()
+        })
+        .and_then(|()| written.iter().try_for_each(|(tmp, path)| std::fs::rename(tmp, path)));
     if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+        for (tmp, _) in &written {
+            let _ = std::fs::remove_file(tmp);
+        }
     }
     result
 }
