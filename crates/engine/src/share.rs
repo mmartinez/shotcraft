@@ -277,30 +277,34 @@ fn hold_wayland(path: &Path, mime: &'static str) -> Result<()> {
     use wl_clipboard_rs::{copy, paste};
     let data = std::fs::read(path)?;
     let _ = std::fs::remove_file(path);
-    let copied = data.clone();
+    let copied = std::sync::Arc::new(data.clone());
     let (tx, rx) = std::sync::mpsc::channel();
-    let taken = tx.clone();
+    let failed = tx.clone();
     let writer = std::thread::spawn(move || {
         let mut options = copy::Options::new();
         options.foreground(true);
-        let done = options.copy(copy::Source::Bytes(data.into()), copy::MimeType::Specific(mime.into()));
-        let _ = tx.send(done.map_err(|e| Error::Other(format!("clipboard: {e}"))));
-    });
-    // The copy does not say when the compositor has taken it, so paste until our bytes come back. That runs in a
-    // thread, because the app that owned the clipboard until now may never answer.
-    std::thread::spawn(move || {
-        let pasted = || {
-            let (mut pipe, _) = paste::get_contents(paste::ClipboardType::Regular, paste::Seat::Unspecified, paste::MimeType::Specific(mime)).ok()?;
-            let mut bytes = Vec::new();
-            pipe.read_to_end(&mut bytes).ok()?;
-            Some(bytes)
-        };
-        while pasted().as_ref() != Some(&copied) {
-            std::thread::sleep(Duration::from_millis(10));
+        if let Err(e) = options.copy(copy::Source::Bytes(data.into()), copy::MimeType::Specific(mime.into())) {
+            let _ = failed.send(Err(Error::Other(format!("clipboard: {e}"))));
         }
-        let _ = taken.send(Ok(()));
     });
-    rx.recv_timeout(Duration::from_secs(5)).map_err(|_| Error::Other("this helper never became the clipboard owner".into()))??;
+    // The copy does not say when the compositor has taken it, so paste until our bytes come back. Each try has its own
+    // thread, because an early one can still reach the app that owned the clipboard before us, which may never answer.
+    let mut result = Err(Error::Other("this helper never became the clipboard owner".into()));
+    for _ in 0..OWNER_POLLS {
+        if let Ok(outcome) = rx.recv_timeout(Duration::from_millis(10)) {
+            result = outcome;
+            break;
+        }
+        let (taken, copied) = (tx.clone(), copied.clone());
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let offer = paste::get_contents(paste::ClipboardType::Regular, paste::Seat::Unspecified, paste::MimeType::Specific(mime));
+            if offer.is_ok_and(|(mut pipe, _)| pipe.read_to_end(&mut bytes).is_ok()) && bytes == *copied {
+                let _ = taken.send(Ok(()));
+            }
+        });
+    }
+    result?;
     let mut out = std::io::stdout();
     let _ = writeln!(out, "{CLIPBOARD_READY}").and_then(|()| out.flush());
     writer.join().map_err(|_| Error::Other("the clipboard thread panicked".into()))
