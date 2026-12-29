@@ -12,7 +12,7 @@ on:
     branches: [release]
   workflow_dispatch:
   pull_request:
-    paths: [Cargo.lock, "packaging/**", .github/workflows/release.yml]
+    paths: [Cargo.lock, "**/Cargo.toml", "packaging/**", .github/workflows/release.yml]
 
 env:
   CARGO_TERM_COLOR: always
@@ -24,7 +24,7 @@ permissions:
 
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   version:
