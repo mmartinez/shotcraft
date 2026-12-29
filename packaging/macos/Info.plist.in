@@ -33,6 +33,9 @@
   <!-- Must match MACOSX_DEPLOYMENT_TARGET in package.sh. -->
   <key>LSMinimumSystemVersion</key>
   <string>11.0</string>
+  <!-- ShotCraft lives in the menu bar: no Dock icon, not for its windows either. -->
+  <key>LSUIElement</key>
+  <true/>
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSHumanReadableCopyright</key>
