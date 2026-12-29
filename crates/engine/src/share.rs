@@ -174,11 +174,11 @@ fn serve_from(kind: &str, path: &Path) -> Result<()> {
     // Some network homes have no locks; a copy there is still worth making.
     let turn = std::fs::File::create(run_dir().join("clipboard.lock"));
     while turn.as_ref().is_ok_and(|file| matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))) {
+        std::thread::sleep(Duration::from_millis(10));
         if Instant::now() >= deadline {
             let _ = std::fs::remove_file(path);
             return Err(Error::Other("the clipboard was not set: another copy has not finished".into()));
         }
-        std::thread::sleep(Duration::from_millis(10));
     }
     let mut helper = Watched::start(this_app().args(["clipboard-serve", kind]).arg(path), Stdio::piped())?;
     let (tx, rx) = std::sync::mpsc::channel();
@@ -315,12 +315,21 @@ fn wayland_clipboard() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_some() && wl_clipboard_rs::utils::is_primary_selection_supported().is_ok()
 }
 
+/// Whether `data` is what `mime` promises: a PNG that reaches its last chunk, or UTF-8 text.
+#[cfg(target_os = "linux")]
+fn is_valid(data: &[u8], mime: &str) -> bool {
+    if mime == "image/png" { data.starts_with(b"\x89PNG\r\n\x1a\n") && data.ends_with(b"IEND\xaeB`\x82") } else { std::str::from_utf8(data).is_ok() }
+}
+
 /// `hold` for the Wayland clipboard, which takes the file's bytes as they are.
 #[cfg(target_os = "linux")]
 fn hold_wayland(path: &Path, mime: &str) -> Result<()> {
     use wl_clipboard_rs::copy::{MimeSource, MimeType, Options, Source};
     use wl_clipboard_rs::paste;
     let data = std::fs::read(path)?.into_boxed_slice();
+    if !is_valid(&data, mime) {
+        return Err(Error::Other(format!("{} is not valid {mime}", path.display())));
+    }
     let _ = std::fs::remove_file(path);
     let types = || paste::get_mime_types(paste::ClipboardType::Regular, paste::Seat::Unspecified).unwrap_or_default();
     // The same bytes again under a type the clipboard does not list yet: once it does, the compositor has taken ours.
@@ -490,6 +499,19 @@ mod tests {
         assert_eq!(installed_path(replaced), expected);
         let current = PathBuf::from("/opt/shot craft/shotcraft");
         assert_eq!(installed_path(current.clone()), current);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn wayland_copies_only_offer_what_the_type_promises() {
+        let img = RgbaImage::new(2, 2);
+        let png = encode(&img, ExportFormat::Png, 0).unwrap();
+        assert!(is_valid(&png, "image/png"));
+        assert!(!is_valid(&png[..png.len() - 1], "image/png"), "a cut-off PNG");
+        assert!(!is_valid(&png[1..], "image/png"), "a PNG without its start");
+        assert!(!is_valid(&encode(&img, ExportFormat::Jpeg, 95).unwrap(), "image/png"), "a JPEG");
+        assert!(is_valid("grüße".as_bytes(), "text/plain;charset=utf-8"));
+        assert!(!is_valid(b"\xff\xfe", "text/plain;charset=utf-8"), "text that is not UTF-8");
     }
 
     #[test]
