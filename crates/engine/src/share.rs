@@ -133,7 +133,8 @@ fn temp_file(ext: &str) -> Result<PathBuf> {
 pub fn copy_image(img: &RgbaImage) -> Result<()> {
     if cfg!(target_os = "linux") {
         let path = temp_file("png")?;
-        img.save(&path)?;
+        // Not `img.save`: it ignores errors from its last write, so a full disk would leave a cut-off file.
+        std::fs::write(&path, encode(img, ExportFormat::Png, 0)?)?;
         return serve_from("--image", &path);
     }
     arboard::Clipboard::new()?.set_image(image_data(img))?;
