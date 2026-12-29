@@ -82,7 +82,7 @@ pub fn add(doc: &Doc, kind: &str) -> Result<Entry> {
     let flat = render::flatten(doc)?;
     let id = create_unique_dir(&history_dir(), &new_id())?;
     let entry = Entry { id, created: chrono::Utc::now().timestamp(), kind: kind.into(), width: flat.width(), height: flat.height() };
-    let saved = save_files(&entry, doc, &flat);
+    let saved = save_files(&entry.id, doc, &flat, Some(&entry));
     if saved.is_err() {
         // A folder without meta.json is never listed, so nothing else would remove it.
         let _ = std::fs::remove_dir_all(entry_dir(&entry.id));
@@ -90,14 +90,12 @@ pub fn add(doc: &Doc, kind: &str) -> Result<Entry> {
     saved.map(|()| entry)
 }
 
-/// Write an entry's files together, so a save that does not fit on the disk leaves the old ones as they were.
-/// The image is replaced first: if another program has it open, Windows refuses, and nothing has changed yet.
-fn save_files(entry: &Entry, doc: &Doc, flat: &RgbaImage) -> Result<()> {
-    let files = [
-        (image_path(&entry.id), encode(flat, ExportFormat::Png, 0)?),
-        (project_path(&entry.id), doc.to_project()?),
-        (entry_dir(&entry.id).join("meta.json"), serde_json::to_vec_pretty(entry)?),
-    ];
+/// Write an entry's files together, so a save that fails leaves the old ones as they were.
+fn save_files(id: &str, doc: &Doc, flat: &RgbaImage, entry: Option<&Entry>) -> Result<()> {
+    let mut files = vec![(image_path(id), encode(flat, ExportFormat::Png, 0)?), (project_path(id), doc.to_project()?)];
+    if let Some(entry) = entry {
+        files.push((entry_dir(id).join("meta.json"), serde_json::to_vec_pretty(entry)?));
+    }
     Ok(write_atomic_all(&files)?)
 }
 
@@ -119,9 +117,11 @@ fn create_unique_dir(root: &Path, base: &str) -> Result<String> {
 /// Replace an entry's project and image after editing.
 pub fn update(id: &str, doc: &Doc) -> Result<()> {
     let flat = render::flatten(doc)?;
-    let mut entry = find(&HistoryId::parse(id)?)?;
-    (entry.width, entry.height) = flat.dimensions();
-    save_files(&entry, doc, &flat)?;
+    let mut entry = get(id);
+    if let Some(entry) = &mut entry {
+        (entry.width, entry.height) = flat.dimensions();
+    }
+    save_files(id, doc, &flat, entry.as_ref())?;
     let _ = std::fs::remove_file(entry_dir(id).join("thumb.png"));
     Ok(())
 }
@@ -206,11 +206,11 @@ mod tests {
     /// Runs itself again with its own home and a cap on the size of every file, which stands in for a full disk.
     #[cfg(unix)]
     #[test]
-    fn a_full_disk_changes_nothing() {
+    fn a_save_replaces_every_file_or_none() {
         const CHILD: &str = "SHOTCRAFT_TEST_FULL_DISK";
         if std::env::var_os(CHILD).is_none() {
             let home = std::env::temp_dir().join(format!("shotcraft-full-disk-{}", std::process::id()));
-            let run = r#"trap "" XFSZ; ulimit -f 8; exec "$0" --exact history::tests::a_full_disk_changes_nothing"#;
+            let run = r#"trap "" XFSZ; ulimit -f 8; exec "$0" --exact history::tests::a_save_replaces_every_file_or_none"#;
             let test = std::env::current_exe().unwrap();
             let out = std::process::Command::new("sh").args(["-c", run]).arg(test).env("SHOTCRAFT_HOME", &home).env(CHILD, "1").output().unwrap();
             std::fs::remove_dir_all(&home).ok();
@@ -235,6 +235,10 @@ mod tests {
         let (entry, image) = (get(id).unwrap(), load_image(id).unwrap());
         assert_eq!((load_doc(id).unwrap(), (entry.width, entry.height)), (fits.clone(), image.dimensions()), "a save that fits replaces them all");
         assert_eq!(image, render::flatten(&fits).unwrap());
+
+        std::fs::remove_file(entry_dir(id).join("meta.json")).unwrap();
+        update(id, &small).unwrap();
+        assert_eq!(load_doc(id).unwrap(), small, "an entry without meta.json can still be edited");
     }
 
     #[test]

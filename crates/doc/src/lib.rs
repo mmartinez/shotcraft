@@ -9,7 +9,7 @@ pub mod render;
 pub mod stitch;
 
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -35,8 +35,8 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     write_atomic_all(&[(path, bytes)])
 }
 
-/// `write_atomic` for files that belong together: none is replaced until all the new ones are on disk, so a full disk
-/// changes nothing.
+/// `write_atomic` for files that belong together: all of them are replaced or none. Nothing is replaced until every new
+/// file is on disk, so a full disk changes nothing.
 pub fn write_atomic_all<P: AsRef<Path>, B: AsRef<[u8]>>(files: &[(P, B)]) -> std::io::Result<()> {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or_default();
     let mut written = Vec::with_capacity(files.len());
@@ -51,13 +51,32 @@ pub fn write_atomic_all<P: AsRef<Path>, B: AsRef<[u8]>>(files: &[(P, B)]) -> std
             file.write_all(bytes.as_ref())?;
             file.sync_all()
         })
-        .and_then(|()| written.iter().try_for_each(|(tmp, path)| std::fs::rename(tmp, path)));
+        .and_then(|()| replace_all(&written));
     if result.is_err() {
         for (tmp, _) in &written {
             let _ = std::fs::remove_file(tmp);
         }
     }
     result
+}
+
+/// Rename each temp file over its target. When one cannot be replaced (Windows refuses while another program has it
+/// open), the ones before it are put back, on file systems that have hard links.
+fn replace_all(files: &[(PathBuf, &Path)]) -> std::io::Result<()> {
+    match files {
+        [] => Ok(()),
+        [(tmp, path)] => std::fs::rename(tmp, path),
+        [(tmp, path), rest @ ..] => {
+            let old = tmp.with_extension("old");
+            let _ = std::fs::hard_link(path, &old);
+            let result = std::fs::rename(tmp, path).and_then(|()| replace_all(rest));
+            if result.is_err() {
+                let _ = std::fs::rename(&old, path);
+            }
+            let _ = std::fs::remove_file(&old);
+            result
+        }
+    }
 }
 
 #[cfg(test)]
@@ -73,6 +92,19 @@ mod tests {
         write_atomic(&path, b"new").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn files_that_belong_together_are_all_replaced_or_none() {
+        let dir = std::env::temp_dir().join(format!("shotcraft-together-{}", std::process::id()));
+        let (file, folder) = (dir.join("file"), dir.join("folder"));
+        // A file cannot replace a folder that is not empty.
+        std::fs::create_dir_all(folder.join("inside")).unwrap();
+        std::fs::write(&file, b"old").unwrap();
+        assert!(write_atomic_all(&[(&file, b"new"), (&folder, b"new")]).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"old", "a file replaced before the failure is put back");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "no other files stay");
         std::fs::remove_dir_all(&dir).ok();
     }
 }
