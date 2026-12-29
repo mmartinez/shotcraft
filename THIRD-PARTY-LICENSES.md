@@ -5803,7 +5803,7 @@ SOFTWARE.
 
 Used by:
 
-- epaint_default_fonts 0.38.0
+- epaint_default_fonts 0.38.1
 
 ````text
 MIT License
@@ -6484,13 +6484,13 @@ Used by:
 - dpi 0.1.2
 - drag 2.2.0
 - drm-fourcc 2.2.0
-- ecolor 0.38.0
-- eframe 0.38.0
-- egui-winit 0.38.0
-- egui 0.38.0
-- egui_glow 0.38.0
-- emath 0.38.0
-- epaint 0.38.0
+- ecolor 0.38.1
+- eframe 0.38.1
+- egui-winit 0.38.1
+- egui 0.38.1
+- egui_glow 0.38.1
+- emath 0.38.1
+- epaint 0.38.1
 - gbm-sys 0.4.0
 - objc-sys 0.3.5
 - objc2-app-kit 0.2.2
@@ -8034,7 +8034,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
 
 Used by:
 
-- epaint_default_fonts 0.38.0
+- epaint_default_fonts 0.38.1
 
 ````text
 This Font Software is licensed under the SIL Open Font License,
@@ -8136,7 +8136,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 Used by:
 
-- epaint_default_fonts 0.38.0
+- epaint_default_fonts 0.38.1
 
 ````text
 -------------------------------
