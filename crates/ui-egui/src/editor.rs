@@ -577,13 +577,14 @@ impl Editor {
         }
         let (cmd, shift) = ctx.input(|i| (i.modifiers.command, i.modifiers.shift));
         let pressed = |k: Key| ctx.input(|i| i.key_pressed(k));
+        if theme::copy_pressed(ctx) {
+            self.copy();
+        }
         if cmd {
             if pressed(Key::Z) {
                 if shift { self.redo() } else { self.undo() }
             } else if pressed(Key::Y) {
                 self.redo();
-            } else if pressed(Key::C) {
-                self.copy();
             } else if pressed(Key::S) {
                 if shift { self.save_as() } else { self.save() }
             } else if pressed(Key::Num0) {
@@ -1588,7 +1589,9 @@ impl eframe::App for Editor {
                 self.confirm_close = true;
             }
         }
-        if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::V))
+        // Ctrl/Cmd+V is not a key press either (see `theme::copy_pressed`). When the clipboard holds both text and an
+        // image, the event only has the text, so the image is read here.
+        if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_) | egui::Event::PasteImage(_))))
             && self.editing.is_none()
             && !ctx.text_edit_focused()
             && let Ok(img) = share::clipboard_image()
