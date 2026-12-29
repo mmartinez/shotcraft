@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::io::{BufRead, Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use image::RgbaImage;
 
@@ -121,10 +121,16 @@ fn nanos() -> u128 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default()
 }
 
-fn temp_file(ext: &str) -> Result<PathBuf> {
+/// Write `bytes` to a new file in the run folder for the clipboard helper. A failed write leaves no file behind.
+fn temp_file(ext: &str, bytes: &[u8]) -> Result<PathBuf> {
     let dir = run_dir();
     std::fs::create_dir_all(&dir)?;
-    Ok(dir.join(format!("clip-{}-{}.{ext}", std::process::id(), nanos())))
+    let path = dir.join(format!("clip-{}-{}.{ext}", std::process::id(), nanos()));
+    if let Err(e) = std::fs::write(&path, bytes) {
+        let _ = std::fs::remove_file(&path);
+        return Err(e.into());
+    }
+    Ok(path)
 }
 
 /// On X11/Wayland the clipboard lives only as long as the owning process, so a detached
@@ -132,9 +138,8 @@ fn temp_file(ext: &str) -> Result<PathBuf> {
 /// Elsewhere the OS keeps the data after we exit.
 pub fn copy_image(img: &RgbaImage) -> Result<()> {
     if cfg!(target_os = "linux") {
-        let path = temp_file("png")?;
-        img.save(&path)?;
-        return serve_from("--image", &path);
+        // Not `img.save`: it ignores errors from its last write, so a full disk would leave a cut-off file.
+        return serve_from("--image", &temp_file("png", &encode(img, ExportFormat::Png, 0)?)?);
     }
     arboard::Clipboard::new()?.set_image(image_data(img))?;
     Ok(())
@@ -142,9 +147,7 @@ pub fn copy_image(img: &RgbaImage) -> Result<()> {
 
 pub fn copy_text(text: &str) -> Result<()> {
     if cfg!(target_os = "linux") {
-        let path = temp_file("txt")?;
-        std::fs::write(&path, text)?;
-        return serve_from("--text", &path);
+        return serve_from("--text", &temp_file("txt", text.as_bytes())?);
     }
     arboard::Clipboard::new()?.set_text(text)?;
     Ok(())
@@ -157,24 +160,65 @@ fn image_data(img: &RgbaImage) -> arboard::ImageData<'_> {
 /// The line `clipboard-serve` prints once it owns the clipboard.
 const CLIPBOARD_READY: &str = "clipboard-ready";
 
+/// How long a copy waits for the one before it, which normally takes a fraction of a second.
+const TURN_LIMIT: Duration = Duration::from_secs(15);
+
+/// How long `clipboard-serve` gets to answer. Only a display server that hangs should need this; it leaves room for
+/// reading a large image from a slow network home.
+const SERVE_LIMIT: Duration = Duration::from_secs(60);
+
 /// Start `clipboard-serve` on `path` and wait until it owns the clipboard, or return its error.
 fn serve_from(kind: &str, path: &Path) -> Result<()> {
+    let deadline = Instant::now() + TURN_LIMIT;
+    // One copy at a time until this returns, so that a helper cannot mistake a copy made at the same moment for its own.
+    // Some network homes have no locks; a copy there is still worth making.
+    let turn = std::fs::File::create(run_dir().join("clipboard.lock"));
+    while turn.as_ref().is_ok_and(|file| matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))) {
+        std::thread::sleep(Duration::from_millis(10));
+        if Instant::now() >= deadline {
+            let _ = std::fs::remove_file(path);
+            return Err(Error::Other("the clipboard was not set: another copy has not finished".into()));
+        }
+    }
     let mut helper = Watched::start(this_app().args(["clipboard-serve", kind]).arg(path), Stdio::piped())?;
-    let mut line = String::new();
+    let (tx, rx) = std::sync::mpsc::channel();
     if let Some(out) = helper.child.stdout.take() {
-        // The ready line, or nothing when the helper exits first.
-        let _ = std::io::BufReader::new(out).read_line(&mut line);
+        // A thread that cannot start takes `tx` with it, so the copy fails below instead of panicking here.
+        let _ = std::thread::Builder::new().spawn(move || {
+            let mut line = String::new();
+            // The ready line, or nothing when the helper exits first.
+            let _ = std::io::BufReader::new(out).read_line(&mut line);
+            let _ = tx.send(line);
+        });
     }
-    if line.trim_end() != CLIPBOARD_READY {
-        let _ = std::fs::remove_file(path);
+    let answer = rx.recv_timeout(SERVE_LIMIT);
+    if answer.as_deref().is_ok_and(|line| line.trim_end() == CLIPBOARD_READY) {
+        helper.detach();
+        return Ok(());
+    }
+    let _ = std::fs::remove_file(path);
+    let reason = if answer.is_err() {
+        let _ = helper.child.kill();
+        "the display server does not answer"
+    } else if helper.child.wait()?.success() {
+        // The helper reports its own errors. A clean exit means another app took the clipboard before the copy was confirmed.
+        "another app took it first"
+    } else {
         return Err(helper.failure("the clipboard was not set"));
-    }
-    helper.detach();
-    Ok(())
+    };
+    let _ = helper.child.wait();
+    let _ = std::fs::remove_file(&helper.log);
+    Err(Error::Other(format!("the clipboard was not set: {reason}")))
 }
 
 /// Body of the `clipboard-serve` helper: take the clipboard, tell `serve_from`, then own it until someone else does.
 pub fn serve_clipboard(image: Option<&Path>, text: Option<&Path>) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    if let Some((path, mime)) = image.map(|path| (path, "image/png")).or(text.map(|path| (path, "text/plain;charset=utf-8")))
+        && wayland_clipboard()
+    {
+        return hold_wayland(path, mime);
+    }
     if let Some(path) = image {
         let img = image::open(path)?.into_rgba8();
         let _ = std::fs::remove_file(path);
@@ -240,21 +284,67 @@ fn hold(clip: Clip) -> Result<()> {
         clip.write(cb.set().wait())?;
         Ok(())
     });
-    let mut owned = false;
+    announce(writer, || owner().filter(|&window| window != x11rb::NONE).and_then(pid_of) == Some(this_process))
+}
+
+/// Print the ready line once `owned` sees this helper's copy on the clipboard, then wait for `writer`, which ends when
+/// another app takes the clipboard.
+#[cfg(target_os = "linux")]
+fn announce(writer: std::thread::JoinHandle<Result<()>>, owned: impl Fn() -> bool) -> Result<()> {
+    let mut ready = false;
     for _ in 0..OWNER_POLLS {
-        owned = owner().filter(|&window| window != x11rb::NONE).and_then(pid_of) == Some(this_process);
-        if owned || writer.is_finished() {
+        ready = owned();
+        if ready || writer.is_finished() {
             break;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    if owned {
+    if ready {
         let mut out = std::io::stdout();
         let _ = writeln!(out, "{CLIPBOARD_READY}").and_then(|()| out.flush());
     } else if !writer.is_finished() {
         return Err(Error::Other("this helper never became the clipboard owner".into()));
     }
     writer.join().map_err(|_| Error::Other("the clipboard thread panicked".into()))?
+}
+
+/// Whether arboard uses the Wayland clipboard here. Copies have to go to the clipboard `clipboard_image` reads, because
+/// a compositor may not pass one on to the other.
+#[cfg(target_os = "linux")]
+fn wayland_clipboard() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some() && wl_clipboard_rs::utils::is_primary_selection_supported().is_ok()
+}
+
+/// Whether `data` is what `mime` promises: a PNG that reaches its last chunk, or UTF-8 text.
+#[cfg(target_os = "linux")]
+fn is_valid(data: &[u8], mime: &str) -> bool {
+    if mime == "image/png" { data.starts_with(b"\x89PNG\r\n\x1a\n") && data.ends_with(b"IEND\xaeB`\x82") } else { std::str::from_utf8(data).is_ok() }
+}
+
+/// `hold` for the Wayland clipboard, which takes the file's bytes as they are.
+#[cfg(target_os = "linux")]
+fn hold_wayland(path: &Path, mime: &str) -> Result<()> {
+    use wl_clipboard_rs::copy::{MimeSource, MimeType, Options, Source};
+    use wl_clipboard_rs::paste;
+    let data = std::fs::read(path)?.into_boxed_slice();
+    if !is_valid(&data, mime) {
+        return Err(Error::Other(format!("{} is not valid {mime}", path.display())));
+    }
+    let _ = std::fs::remove_file(path);
+    let types = || paste::get_mime_types(paste::ClipboardType::Regular, paste::Seat::Unspecified).unwrap_or_default();
+    // The same bytes again under a type the clipboard does not list yet: once it does, the compositor has taken ours.
+    // An app that picks it pastes the right thing too. The number tells this copy from older ones that a clipboard
+    // manager may bring back, and stays small because XWayland keeps every name it sees.
+    let mut mark = format!("{mime};shotcraft={}", std::process::id() % 1000);
+    if types().contains(&mark) {
+        mark.push('b');
+    }
+    let offer = |data, mime: &str| MimeSource { source: Source::Bytes(data), mime_type: MimeType::Specific(mime.into()) };
+    let sources = vec![offer(data.clone(), mime), offer(data, &mark)];
+    let mut options = Options::new();
+    options.foreground(true);
+    let writer = std::thread::spawn(move || options.copy_multi(sources).map_err(|e| Error::Other(format!("clipboard: {e}"))));
+    announce(writer, || types().contains(&mark))
 }
 
 /// Elsewhere the OS keeps the clipboard after we exit, so one write is all.
@@ -409,6 +499,19 @@ mod tests {
         assert_eq!(installed_path(replaced), expected);
         let current = PathBuf::from("/opt/shot craft/shotcraft");
         assert_eq!(installed_path(current.clone()), current);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn wayland_copies_only_offer_what_the_type_promises() {
+        let img = RgbaImage::new(2, 2);
+        let png = encode(&img, ExportFormat::Png, 0).unwrap();
+        assert!(is_valid(&png, "image/png"));
+        assert!(!is_valid(&png[..png.len() - 1], "image/png"), "a cut-off PNG");
+        assert!(!is_valid(&png[1..], "image/png"), "a PNG without its start");
+        assert!(!is_valid(&encode(&img, ExportFormat::Jpeg, 95).unwrap(), "image/png"), "a JPEG");
+        assert!(is_valid("grüße".as_bytes(), "text/plain;charset=utf-8"));
+        assert!(!is_valid(b"\xff\xfe", "text/plain;charset=utf-8"), "text that is not UTF-8");
     }
 
     #[test]

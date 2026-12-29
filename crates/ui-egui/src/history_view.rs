@@ -171,7 +171,7 @@ impl eframe::App for HistoryApp {
                         let img_area = egui::Rect::from_min_size(rect.min, vec2(card.x, card.y - 36.0));
                         p.rect_filled(img_area, 12, ui.visuals().extreme_bg_color);
                         if let Some(tex) = self.thumbs.get(&e.id) {
-                            let s = tex.size_vec2();
+                            let s = tex.resolution_vec2();
                             let k = ((img_area.width() - 12.0) / s.x).min((img_area.height() - 12.0) / s.y).min(1.0);
                             let r = egui::Rect::from_center_size(img_area.center(), s * k);
                             egui::Image::new(tex).corner_radius(6).paint_at(ui, r);

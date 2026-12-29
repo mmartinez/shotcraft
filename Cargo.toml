@@ -19,20 +19,21 @@ shotcraft-ui-egui = { path = "crates/ui-egui" }
 
 # external
 anyhow = "1"
-arboard = "3.7"
+# eframe's clipboard feature turns on the Wayland backend anyway; the engine copies to match it.
+arboard = { version = "3.7", features = ["wayland-data-control"] }
 # Already in the tree through rustls; used for SHA-256 of the OCR models.
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 base64 = "0.23"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4", features = ["derive"] }
 dirs = "7"
-ecolor = { version = "0.36", features = ["serde"] }
-eframe = { version = "0.36", default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"] }
-egui = { version = "0.36", features = ["serde"] }
-egui-phosphor = "0.14"
-emath = { version = "0.36", features = ["serde"] }
+ecolor = { version = "0.38", features = ["serde"] }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "wayland", "x11"] }
+egui = { version = "0.38", features = ["monochrome_emoji_fonts", "serde"] }
+egui-phosphor = "0.15"
+emath = { version = "0.38", features = ["serde"] }
 enigo = "0.6"
-epaint_default_fonts = "0.36"
+epaint_default_fonts = { version = "0.38", features = ["monochrome_emoji_fonts"] }
 global-hotkey = "0.9"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 ocrs = "0.13"
@@ -56,6 +57,7 @@ xcap = "0.9"
 # platform-specific
 drag = "2"
 embed-manifest = "1.5"
+wl-clipboard-rs = "0.9"
 x11rb = "0.14"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSResponder", "NSWindow"] }

@@ -33,6 +33,7 @@ xcap = { workspace = true }
 enigo = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+wl-clipboard-rs = { workspace = true }
 x11rb = { workspace = true, features = ["randr", "res"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

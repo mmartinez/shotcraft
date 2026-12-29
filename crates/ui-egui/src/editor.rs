@@ -738,7 +738,7 @@ impl Editor {
         let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
         ui.painter().circle_filled(rect.center(), 11.0, self.color);
         ui.painter().circle_stroke(rect.center(), 11.0, Stroke::new(2.0, ui.visuals().widgets.inactive.bg_fill));
-        let popup_id = ui.id().with("palette");
+        let popup_id = ui.scope_id().with("palette");
         egui::Popup::from_toggle_button_response(&resp).id(popup_id).show(|ui| {
             ui.set_min_width(220.0);
             ui.horizontal_wrapped(|ui| {
@@ -1289,8 +1289,8 @@ impl Editor {
         let view = self.view;
         let at = view.to_screen(pos);
         let font = FontId::new(size * view.ppb(), FontFamily::Name(fonts::ANNOTATION_FAMILY.into()));
-        let id = egui::Id::new("text-edit");
-        let out = egui::Area::new(egui::Id::new("text-area")).fixed_pos(at).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
+        let id = egui::Id::unique("text-edit");
+        let out = egui::Area::new(egui::Id::unique("text-area")).fixed_pos(at).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
             let edit = egui::TextEdit::multiline(&mut text)
                 .id(id)
                 .font(font)
@@ -1613,7 +1613,7 @@ impl eframe::App for Editor {
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(root, |ui| self.canvas(ui));
 
         if self.confirm_close {
-            egui::Modal::new(egui::Id::new("confirm-close")).show(ctx, |ui| {
+            egui::Modal::new(egui::Id::unique("confirm-close")).show(ctx, |ui| {
                 ui.set_width(320.0);
                 ui.heading("Save changes?");
                 ui.label("Your edits to this project are not saved.");

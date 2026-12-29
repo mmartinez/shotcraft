@@ -260,7 +260,7 @@ impl eframe::App for QuickAccess {
             let painter = ui.painter_at(rect.expand(1.0));
             painter.rect_filled(rect, 12, Color32::from_rgb(24, 24, 27));
             // Letterbox the thumbnail inside the card.
-            let ts = tex.size_vec2();
+            let ts = tex.resolution_vec2();
             let k = (rect.width() / ts.x).min(rect.height() / ts.y);
             let img_rect = Rect::from_center_size(rect.center(), ts * k);
             egui::Image::new(&tex).corner_radius(12).paint_at(ui, img_rect);
