@@ -6,6 +6,7 @@ pub mod dialogs;
 mod dragout;
 pub mod editor;
 pub mod history_view;
+mod mac_keys;
 pub mod notify;
 pub mod overlay;
 pub mod pin;

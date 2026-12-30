@@ -2,6 +2,7 @@
 //! the right. Changes are saved immediately; the tray daemon reloads shortcuts on change.
 
 use std::str::FromStr;
+use std::thread::JoinHandle;
 
 use egui::{
     Align2, Color32, ComboBox, DragValue, FontFamily, FontId, Frame, Key, Margin, Modifiers, Response, RichText, Role, Sense, Stroke, StrokeKind, TextEdit,
@@ -12,8 +13,9 @@ use global_hotkey::hotkey::HotKey;
 
 use shotcraft_engine::config::{self, ExportFormat, QuickAccessSide, Settings, WindowCaptureStyle};
 use shotcraft_engine::doc::fonts;
+use shotcraft_engine::{autostart, share};
 
-use crate::theme;
+use crate::{mac_keys, theme};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -52,6 +54,7 @@ struct SettingsApp {
     recording: Option<usize>,
     /// Why the last key combination was rejected while recording a shortcut.
     shortcut_error: Option<String>,
+    login: StartAtLogin,
     /// The last save failure; cleared by the next successful save.
     error: Option<String>,
     headers_text: String,
@@ -60,8 +63,11 @@ struct SettingsApp {
 
 pub fn run(tab: Option<String>) -> anyhow::Result<()> {
     let tab = tab.and_then(|t| TABS.iter().find(|x| x.1 == t.to_ascii_lowercase()).map(|x| x.0)).unwrap_or(Tab::General);
-    let builder = egui::ViewportBuilder::default().with_title("ShotCraft Settings").with_inner_size(vec2(780.0, 560.0)).with_resizable(false);
+    // The Shortcuts page has one more group on macOS.
+    let height = if cfg!(target_os = "macos") { 632.0 } else { 560.0 };
+    let builder = egui::ViewportBuilder::default().with_title("ShotCraft Settings").with_inner_size(vec2(780.0, height)).with_resizable(false);
     let settings = Settings::load();
+    let login = StartAtLogin::load();
     theme::run("shotcraft-settings", builder, move |ctx| SettingsApp {
         headers_text: settings.upload.headers.join("\n"),
         saved: settings.clone(),
@@ -69,12 +75,14 @@ pub fn run(tab: Option<String>) -> anyhow::Result<()> {
         tab,
         recording: None,
         shortcut_error: None,
+        login: login.join().unwrap_or_default(),
         error: None,
         icon: theme::app_icon(128).map(|(rgba, size)| {
             let size = size as usize;
             ctx.load_texture("app-icon", egui::ColorImage::from_rgba_unmultiplied([size, size], &rgba), egui::TextureOptions::LINEAR)
         }),
-    })
+    })?;
+    Ok(mac_keys::finish()?)
 }
 
 /// global-hotkey name for an egui key (`KeyA`, `Digit1`, `F5`, …).
@@ -176,6 +184,12 @@ pub(crate) fn group(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Rows<'_>)) {
     });
 }
 
+/// Small print in the normal text colour, for instructions.
+pub(crate) fn info(ui: &mut Ui, text: &str) {
+    ui.add_space(6.0);
+    ui.label(RichText::new(text).font(help_font()));
+}
+
 /// Small print under a group.
 fn note(ui: &mut Ui, text: &str) {
     ui.add_space(6.0);
@@ -212,6 +226,39 @@ pub(crate) fn wayland_banner(ui: &mut Ui) {
             theme::ACCENT,
             "These shortcuts need an X11 session. On Wayland, bind your desktop's own shortcuts to commands such as shotcraft capture-area.",
         );
+    }
+}
+
+/// A row's control once there is nothing left to do.
+pub(crate) fn done(ui: &mut Ui, text: &str) {
+    ui.label(text);
+    ui.label(RichText::new(icon::CHECK_CIRCLE).size(18.0).color(theme::ACCENT));
+}
+
+/// The switch that starts ShotCraft at login, in a group of its own; `None` where the system cannot do it.
+#[derive(Default)]
+pub(crate) struct StartAtLogin(Option<bool>);
+
+impl StartAtLogin {
+    /// On a thread, so that the window can open meanwhile: macOS takes about 60 ms to answer.
+    pub(crate) fn load() -> JoinHandle<Self> {
+        std::thread::spawn(|| Self(autostart::is_on()))
+    }
+
+    pub(crate) fn show(&mut self, ui: &mut Ui) {
+        let Some(mut on) = self.0 else { return };
+        let mut changed = false;
+        group(ui, "", |rows| changed = rows.switch("Start at login", Some("Your shortcuts work as soon as you log in"), &mut on).changed());
+        if !changed {
+            return;
+        }
+        let result = autostart::set(on);
+        self.0 = autostart::is_on();
+        if self.0 != Some(on) {
+            // macOS reports no error when the user has turned ShotCraft off in its own settings.
+            let why = result.err().map_or("Turn on ShotCraft in your system's list of login items.".to_owned(), |e| e.to_string());
+            share::warn("Could not change Start at login", &why);
+        }
     }
 }
 
@@ -376,6 +423,7 @@ fn nav_item(ui: &mut Ui, glyph: &str, label: &str, selected: bool) -> Response {
 
 impl SettingsApp {
     fn general(&mut self, ui: &mut Ui) {
+        self.login.show(ui);
         let s = &mut self.settings;
         group(ui, "After capture", |rows| {
             rows.switch("Show Quick Access", Some("A floating preview to copy, save, annotate, pin or drag the capture"), &mut s.show_quick_access);
@@ -427,6 +475,13 @@ impl SettingsApp {
                         }
                     }
                 }
+            }
+        }
+        if cfg!(target_os = "macos") {
+            let mut to_do = None;
+            group(ui, "", |rows| to_do = mac_keys::row(rows, &self.settings.hotkeys));
+            if let Some(to_do) = to_do {
+                info(ui, to_do);
             }
         }
         let recording = self.recording;
@@ -574,6 +629,7 @@ impl SettingsApp {
 
 impl eframe::App for SettingsApp {
     fn ui(&mut self, root: &mut Ui, _frame: &mut eframe::Frame) {
+        mac_keys::poll(root.ctx(), &mut self.settings.hotkeys);
         let sidebar = Frame::side_top_panel(root.style()).inner_margin(Margin::symmetric(10, 14));
         egui::Panel::left("tabs").exact_size(188.0).resizable(false).frame(sidebar).show(root, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;

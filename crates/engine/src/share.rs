@@ -21,7 +21,7 @@ fn this_app() -> Command {
 
 /// Linux names a running binary that has since been replaced (an update, a rebuild) `<path> (deleted)`;
 /// launch the file now at that path rather than fail until the daemon restarts.
-fn installed_path(exe: PathBuf) -> PathBuf {
+pub(crate) fn installed_path(exe: PathBuf) -> PathBuf {
     match exe.to_str().and_then(|s| s.strip_suffix(" (deleted)")) {
         Some(path) if cfg!(target_os = "linux") => PathBuf::from(path),
         _ => exe,

@@ -14,6 +14,7 @@ workspace = true
 [dependencies]
 shotcraft-doc = { workspace = true }
 arboard = { workspace = true }
+auto-launch = { workspace = true }
 aws-lc-rs = { workspace = true }
 chrono = { workspace = true }
 dirs = { workspace = true }

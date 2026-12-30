@@ -2,6 +2,7 @@
 //! sharing (clipboard, save, upload, launching other modes). No UI toolkit or dialogs here.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+pub mod autostart;
 pub mod capture;
 pub mod config;
 pub mod history;
@@ -33,6 +34,8 @@ pub enum Error {
     NoSuchDisplay(usize),
     #[error("area is outside the image ({width}×{height})")]
     AreaOutside { width: u32, height: u32 },
+    #[error("the system did not accept the change ({0}). Look for ShotCraft in its list of login items.")]
+    LoginItem(#[from] auto_launch::Error),
     #[error("clipboard: {0}")]
     Clipboard(#[from] arboard::Error),
     #[error("network: {0}")]
