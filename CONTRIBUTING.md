@@ -72,7 +72,10 @@ To build one platform's packages locally, run `packaging/linux/package.sh`, `pac
 ## Pull requests
 
 Keep each pull request to one change.
-Describe the problem, the fix, and how you verified it, with screenshots for UI changes.
+Describe the problem, the fix, and how you verified it.
+If users can see the change, publish before and after pictures as a pull request artifact; [`AGENTS.md`](AGENTS.md#verifying-ui-changes) has the command.
+Publishing needs write access to the repository; without it, for example from a fork, add the pictures to the description instead.
+Artifacts are a GitHub preview: to see the Artifacts tab, turn on Pull Request Artifacts under Feature preview in your profile menu.
 
 ## License
 
