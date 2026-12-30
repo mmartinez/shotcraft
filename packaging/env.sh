@@ -56,7 +56,7 @@ download_verified() {
   local url="$1" dest="$2" expected="$3" tmp
   if [ -f "$dest" ] && [ "$(sha256 "$dest")" = "$expected" ]; then return 0; fi
   tmp="$(mktemp "$dest.XXXXXX")"
-  curl -fsSL -o "$tmp" "$url" || { rm -f "$tmp"; return 1; }
+  curl -fsSL --retry 5 -o "$tmp" "$url" || { rm -f "$tmp"; return 1; }
   if [ "$(sha256 "$tmp")" != "$expected" ]; then
     echo "error: SHA-256 mismatch for $url" >&2
     rm -f "$tmp"

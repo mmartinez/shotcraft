@@ -82,7 +82,7 @@ jobs:
           NFPM_VERSION: 2.48.0
           NFPM_SHA256: ${{ matrix.nfpm-sha256 }}
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/nfpm.deb" "https://github.com/goreleaser/nfpm/releases/download/v$NFPM_VERSION/nfpm_${NFPM_VERSION}_${{ matrix.deb }}.deb"
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/nfpm.deb" "https://github.com/goreleaser/nfpm/releases/download/v$NFPM_VERSION/nfpm_${NFPM_VERSION}_${{ matrix.deb }}.deb"
           echo "$NFPM_SHA256  $RUNNER_TEMP/nfpm.deb" | sha256sum -c -
           sudo dpkg -i "$RUNNER_TEMP/nfpm.deb"
 
