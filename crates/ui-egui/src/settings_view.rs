@@ -3,6 +3,7 @@
 
 use std::str::FromStr;
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use egui::{
     Align2, Color32, ComboBox, DragValue, FontFamily, FontId, Frame, Key, Margin, Modifiers, Response, RichText, Role, Sense, Stroke, StrokeKind, TextEdit,
@@ -67,7 +68,7 @@ pub fn run(tab: Option<String>) -> anyhow::Result<()> {
     let height = if cfg!(target_os = "macos") { 632.0 } else { 560.0 };
     let builder = egui::ViewportBuilder::default().with_title("ShotCraft Settings").with_inner_size(vec2(780.0, height)).with_resizable(false);
     let settings = Settings::load();
-    let login = StartAtLogin::load();
+    let login = StartAtLogin::ask();
     theme::run("shotcraft-settings", builder, move |ctx| SettingsApp {
         headers_text: settings.upload.headers.join("\n"),
         saved: settings.clone(),
@@ -75,14 +76,15 @@ pub fn run(tab: Option<String>) -> anyhow::Result<()> {
         tab,
         recording: None,
         shortcut_error: None,
-        login: login.join().unwrap_or_default(),
+        login: StartAtLogin::new(login),
         error: None,
         icon: theme::app_icon(128).map(|(rgba, size)| {
             let size = size as usize;
             ctx.load_texture("app-icon", egui::ColorImage::from_rgba_unmultiplied([size, size], &rgba), egui::TextureOptions::LINEAR)
         }),
     })?;
-    Ok(mac_keys::finish()?)
+    mac_keys::finish();
+    Ok(())
 }
 
 /// global-hotkey name for an egui key (`KeyA`, `Digit1`, `F5`, …).
@@ -235,28 +237,45 @@ pub(crate) fn done(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(icon::CHECK_CIRCLE).size(18.0).color(theme::ACCENT));
 }
 
-/// The switch that starts ShotCraft at login, in a group of its own; `None` where the system cannot do it.
-#[derive(Default)]
-pub(crate) struct StartAtLogin(Option<bool>);
+/// The switch that starts ShotCraft at login, in a group of its own.
+pub(crate) struct StartAtLogin {
+    /// `None` where the system cannot do it.
+    on: Option<bool>,
+    /// The user has been in another window, perhaps to change this in the system's settings.
+    left: bool,
+}
 
 impl StartAtLogin {
-    /// On a thread, so that the window can open meanwhile: macOS takes about 60 ms to answer.
-    pub(crate) fn load() -> JoinHandle<Self> {
-        std::thread::spawn(|| Self(autostart::is_on()))
+    /// Asks the system, on a thread so that the window can open meanwhile: macOS takes about 60 ms to answer.
+    pub(crate) fn ask() -> JoinHandle<Option<bool>> {
+        std::thread::spawn(autostart::is_on)
+    }
+
+    pub(crate) fn new(asked: JoinHandle<Option<bool>>) -> Self {
+        Self { on: asked.join().unwrap_or_default(), left: false }
+    }
+
+    /// Asks again when the user comes back to the window. For every frame, also while another page shows.
+    pub(crate) fn poll(&mut self, ctx: &egui::Context) {
+        let (focused, lost) = ctx.input(|i| (i.focused, i.events.contains(&egui::Event::WindowFocused(false))));
+        self.left |= lost;
+        if focused && std::mem::take(&mut self.left) {
+            self.on = autostart::is_on();
+        }
     }
 
     pub(crate) fn show(&mut self, ui: &mut Ui) {
-        let Some(mut on) = self.0 else { return };
+        let Some(mut on) = self.on else { return };
         let mut changed = false;
         group(ui, "", |rows| changed = rows.switch("Start at login", Some("Your shortcuts work as soon as you log in"), &mut on).changed());
         if !changed {
             return;
         }
         let result = autostart::set(on);
-        self.0 = autostart::is_on();
-        if self.0 != Some(on) {
+        self.on = autostart::is_on();
+        if self.on != Some(on) {
             // macOS reports no error when the user has turned ShotCraft off in its own settings.
-            let why = result.err().map_or("Turn on ShotCraft in your system's list of login items.".to_owned(), |e| e.to_string());
+            let why = result.err().map_or("Turn on ShotCraft under login items in your system's settings.".to_owned(), |e| e.to_string());
             share::warn("Could not change Start at login", &why);
         }
     }
@@ -629,7 +648,10 @@ impl SettingsApp {
 
 impl eframe::App for SettingsApp {
     fn ui(&mut self, root: &mut Ui, _frame: &mut eframe::Frame) {
-        mac_keys::poll(root.ctx(), &mut self.settings.hotkeys);
+        if mac_keys::poll(&mut self.settings.hotkeys) {
+            root.ctx().request_repaint_after(Duration::from_secs(1));
+        }
+        self.login.poll(root.ctx());
         let sidebar = Frame::side_top_panel(root.style()).inner_margin(Margin::symmetric(10, 14));
         egui::Panel::left("tabs").exact_size(188.0).resizable(false).frame(sidebar).show(root, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;

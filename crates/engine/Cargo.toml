@@ -14,7 +14,6 @@ workspace = true
 [dependencies]
 shotcraft-doc = { workspace = true }
 arboard = { workspace = true }
-auto-launch = { workspace = true }
 aws-lc-rs = { workspace = true }
 chrono = { workspace = true }
 dirs = { workspace = true }
@@ -32,6 +31,9 @@ xcap = { workspace = true }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 enigo = { workspace = true }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+auto-launch = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 wl-clipboard-rs = { workspace = true }

@@ -12,6 +12,10 @@ pub mod share;
 
 pub use shotcraft_doc as doc;
 
+/// Desktop app id: the window class on X11, the app id on Wayland, and the name of the
+/// desktop entries and theme icons on Linux.
+pub const APP_ID: &str = "io.github.mmartinez.shotcraft";
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(transparent)]
@@ -34,7 +38,8 @@ pub enum Error {
     NoSuchDisplay(usize),
     #[error("area is outside the image ({width}×{height})")]
     AreaOutside { width: u32, height: u32 },
-    #[error("the system did not accept the change ({0}). Look for ShotCraft in its list of login items.")]
+    #[cfg(not(target_os = "linux"))]
+    #[error("look for ShotCraft under login items in your system's settings ({0})")]
     LoginItem(#[from] auto_launch::Error),
     #[error("clipboard: {0}")]
     Clipboard(#[from] arboard::Error),

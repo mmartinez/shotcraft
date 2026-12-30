@@ -51,23 +51,24 @@ pub fn close() {
 pub fn run() -> anyhow::Result<()> {
     std::fs::create_dir_all(run_dir())?;
     std::fs::write(current_window(), std::process::id().to_string())?;
-    let height = if cfg!(target_os = "macos") { 667.0 } else { 456.0 } + if on_wayland() { 84.0 } else { 0.0 };
+    let height = if cfg!(target_os = "macos") { 667.0 } else { 474.0 } + if on_wayland() { 84.0 } else { 0.0 };
     let builder = egui::ViewportBuilder::default().with_title("Welcome to ShotCraft").with_inner_size(vec2(460.0, height)).with_resizable(false);
     let try_it = Rc::new(Cell::new(false));
     let replaced = Arc::new(AtomicBool::new(false));
-    let (app_try_it, app_replaced) = (try_it.clone(), replaced.clone());
-    let login = StartAtLogin::load();
+    let closed = Arc::new(AtomicBool::new(false));
+    let (app_try_it, app_replaced, app_closed) = (try_it.clone(), replaced.clone(), closed.clone());
+    let login = StartAtLogin::ask();
     theme::run("shotcraft-welcome", builder, move |ctx| {
         let allowed = Arc::new(AtomicBool::new(capture::screen_access()));
         if !allowed.load(Ordering::Relaxed) {
             capture::request_screen_access();
         }
-        watch(ctx.clone(), allowed.clone(), app_replaced);
+        watch(ctx.clone(), allowed.clone(), app_replaced, app_closed);
         Welcome {
             settings: Settings::load(),
             settings_modified: Settings::modified(),
             allowed,
-            login: login.join().unwrap_or_default(),
+            login: StartAtLogin::new(login),
             try_it: app_try_it,
             icon: theme::app_icon(128).map(|(rgba, size)| {
                 let size = size as usize;
@@ -78,6 +79,8 @@ pub fn run() -> anyhow::Result<()> {
     if replaced.load(Ordering::Relaxed) {
         return Ok(());
     }
+    // The process can outlive the window by minutes (`mac_keys::finish`).
+    closed.store(true, Ordering::Relaxed);
     // Only once the user has closed it: macOS restarts the app when the permission is turned on, and the window
     // should come back then to say that it worked.
     State::update(|s| s.welcomed = true);
@@ -86,15 +89,20 @@ pub fn run() -> anyhow::Result<()> {
         std::thread::sleep(Duration::from_millis(250));
         share::spawn(["capture-area"]);
     }
-    Ok(mac_keys::finish()?)
+    mac_keys::finish();
+    Ok(())
 }
 
 /// Follow what happens outside the window, once a second: the permission turned on or off, shortcuts changed in
-/// Settings (`ui` reloads them), and a newer window or ShotCraft quitting, which both close this one.
-fn watch(ctx: egui::Context, allowed: Arc<AtomicBool>, replaced: Arc<AtomicBool>) {
+/// Settings (`ui` reloads them), and a newer window or ShotCraft quitting, which both close this one. Stops once
+/// the window is `closed`.
+fn watch(ctx: egui::Context, allowed: Arc<AtomicBool>, replaced: Arc<AtomicBool>, closed: Arc<AtomicBool>) {
     let me = std::process::id().to_string();
     std::thread::spawn(move || {
         while std::fs::read_to_string(current_window()).is_ok_and(|id| id == me) {
+            if closed.load(Ordering::Relaxed) {
+                return;
+            }
             if cfg!(target_os = "macos") {
                 allowed.store(share::screen_access(), Ordering::Relaxed);
             }
@@ -149,13 +157,6 @@ impl Welcome {
     }
 
     fn shortcuts(&mut self, ui: &mut Ui) {
-        let before = self.settings.clone();
-        mac_keys::poll(ui.ctx(), &mut self.settings.hotkeys);
-        if self.settings != before
-            && let Err(e) = self.settings.save_changes(&before)
-        {
-            share::warn("Could not save settings", &e.to_string());
-        }
         let mut to_do = None;
         group(ui, "Shortcuts", |rows| {
             let all = self.settings.hotkeys.entries_mut();
@@ -187,6 +188,9 @@ impl eframe::App for Welcome {
             self.settings = Settings::load();
             self.settings_modified = modified;
         }
+        // `watch` repaints every second, so there is always a next try.
+        mac_keys::poll(&mut self.settings.hotkeys);
+        self.login.poll(ctx);
         let allowed = self.allowed.load(Ordering::Relaxed);
         let frame = Frame::central_panel(&ctx.global_style()).inner_margin(Margin::same(24));
         egui::CentralPanel::default().frame(frame).show(root, |ui| {
