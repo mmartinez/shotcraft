@@ -103,7 +103,7 @@ fn open_settings() {
 }
 
 /// Takes the keys over once the user, who wants them, has turned macOS's shortcuts off. For the tray daemon every few
-/// seconds, and for every frame of a window with a `row`.
+/// seconds, and for every frame of a window with a `row`, which draws one at least every second.
 pub fn poll() {
     if cfg!(target_os = "macos")
         && wanted()
@@ -126,8 +126,6 @@ pub(crate) fn row(rows: &mut Rows<'_>, hotkeys: &Hotkeys) -> Option<&'static str
     let help = if blocked { "macOS still uses them" } else { "The keys you know from the Mac" };
     rows.row("Shift+Cmd+3, 4 and 5", Some(help), |ui| {
         if blocked {
-            // To notice what the user does in the macOS settings.
-            ui.ctx().request_repaint_after(Duration::from_secs(1));
             if ui.button("Open Keyboard Settings").clicked() {
                 open_settings();
             }

@@ -3,7 +3,7 @@
 
 use std::str::FromStr;
 use std::thread::JoinHandle;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use egui::{
     Align2, Color32, ComboBox, DragValue, FontFamily, FontId, Frame, Key, Margin, Modifiers, Response, RichText, Role, Sense, Stroke, StrokeKind, TextEdit,
@@ -449,8 +449,10 @@ impl SettingsApp {
     fn show(&mut self, settings: Settings) {
         if settings.upload != self.settings.upload {
             // An old token must never be saved with a new URL.
-            self.headers_text = settings.upload.headers.join("\n");
             self.upload_fields += 1;
+        }
+        if settings.upload.headers != self.settings.upload.headers {
+            self.headers_text = settings.upload.headers.join("\n");
         }
         self.saved = settings.clone();
         self.settings = settings;
@@ -667,13 +669,14 @@ impl SettingsApp {
 
 impl eframe::App for SettingsApp {
     fn ui(&mut self, root: &mut Ui, _frame: &mut eframe::Frame) {
+        root.ctx().request_repaint_after(Duration::from_secs(1)); // to follow what happens outside the window
         mac_keys::poll();
         let modified = Settings::modified();
         // What could not be saved here stays.
         if modified != self.modified && self.settings == self.saved {
+            self.modified = modified;
             self.show(Settings::load());
         }
-        self.modified = modified;
         self.login.poll(root.ctx());
         let sidebar = Frame::side_top_panel(root.style()).inner_margin(Margin::symmetric(10, 14));
         egui::Panel::left("tabs").exact_size(188.0).resizable(false).frame(sidebar).show(root, |ui| {
@@ -775,6 +778,11 @@ mod tests {
         assert_eq!(app.settings.upload.headers, ["Authorization: older"]);
         send(&mut app, undo.clone());
         assert_eq!(app.settings.upload.headers, ["Authorization: old"], "undo works in this field");
+
+        send(&mut app, egui::Event::Text("\nX-Hal".into()));
+        settings.upload.file_field = "photo".into();
+        app.show(settings.clone());
+        assert_eq!(app.headers_text, "Authorization: old\nX-Hal", "half a header stays while its token does");
 
         settings.upload.url = "https://new.example/upload".into();
         settings.upload.headers = vec!["Authorization: new".into()];
