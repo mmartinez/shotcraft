@@ -37,7 +37,8 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/Licenses"
 # ---- ShotCraft.app --------------------------------------------------------------------------------
 lipo -create -output "$APP/Contents/MacOS/ShotCraft" \
   "$CARGO_TARGET_DIR/${TARGETS[0]}/release/shotcraft" "$CARGO_TARGET_DIR/${TARGETS[1]}/release/shotcraft"
-lipo "$APP/Contents/MacOS/ShotCraft" -verify_arch arm64 x86_64
+# One at a time: the lipo of Xcode 27.3 rejects several.
+for arch in arm64 x86_64; do lipo "$APP/Contents/MacOS/ShotCraft" -verify_arch "$arch"; done
 # The icon set from the hicolor PNGs; iconutil leaves out the sizes that have no file.
 ICONSET="$WORK/ShotCraft.iconset"
 mkdir -p "$ICONSET"
@@ -49,7 +50,7 @@ for s in 16 32 128 256 512; do
 done
 iconutil -c icns -o "$APP/Contents/Resources/ShotCraft.icns" "$ICONSET"
 
-sed -e "s/@VERSION@/$VERSION/g" -e "s/@SHORT_VERSION@/${VERSION%%-*}/g" "$HERE/Info.plist.in" >"$APP/Contents/Info.plist"
+sed -e "s/@VERSION@/$VERSION/g" -e "s/@NUMERIC_VERSION@/$NUMERIC_VERSION/g" "$HERE/Info.plist.in" >"$APP/Contents/Info.plist"
 plutil -lint "$APP/Contents/Info.plist"
 printf 'APPL????' >"$APP/Contents/PkgInfo"
 copy_docs "$APP/Contents/Resources/Licenses"

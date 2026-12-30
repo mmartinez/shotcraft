@@ -4,10 +4,15 @@ name: Release
 # Cargo.toml (v<version>; marked as a pre-release when the version has a pre-release tag). Publish
 # the draft by hand. Run it from the Actions tab, or push the commit to release to the release branch.
 # Nothing is code-signed yet; the packaging scripts in packaging/ describe what each one builds.
+#
+# Pull requests that change a dependency or the packaging only build the Linux and Windows packages, so a break shows
+# up before the release. They skip macOS, because GitHub often has no free Mac runner.
 on:
   push:
     branches: [release]
   workflow_dispatch:
+  pull_request:
+    paths: [Cargo.lock, "**/Cargo.toml", "packaging/**", .github/workflows/release.yml]
 
 env:
   CARGO_TERM_COLOR: always
@@ -19,7 +24,7 @@ permissions:
 
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   version:
@@ -105,6 +110,7 @@ jobs:
 
   macos:
     name: macOS universal
+    if: github.event_name != 'pull_request'
     needs: version
     runs-on: macos-latest
     timeout-minutes: 60
@@ -173,6 +179,7 @@ jobs:
 
   release:
     name: Draft GitHub Release
+    if: github.event_name != 'pull_request'
     needs: [version, linux, macos, windows]
     runs-on: ubuntu-latest
     timeout-minutes: 10

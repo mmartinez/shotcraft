@@ -4,6 +4,7 @@
 # Exports:
 #   ROOT              workspace root
 #   VERSION           [workspace.package] version from Cargo.toml
+#   NUMERIC_VERSION   the same as three plain numbers that grow with every release (see below)
 #   DIST              output directory for release artifacts (default: $ROOT/dist/release)
 #   CARGO_TARGET_DIR  cargo's target directory (default: $ROOT/target)
 
@@ -20,6 +21,16 @@ if [ -z "$VERSION" ]; then
   exit 1
 fi
 export VERSION
+
+# Windows Installer and macOS tell versions apart by plain numbers only, so the last number also ranks the betas:
+# 0.1.0-beta.2 is 0.1.102, 0.1.0 is 0.1.900 and 0.1.1-beta.1 is 0.1.1101. Keep windows/package.ps1 in sync.
+if [[ ! "$VERSION" =~ ^([0-9]+\.[0-9]+)\.([0-9]+)(-beta\.([0-9]{1,2}))?$ ]]; then
+  echo "error: packaging/env.sh has no number for version $VERSION, only for X.Y.Z and X.Y.Z-beta.N" >&2
+  exit 1
+fi
+if [ -n "${BASH_REMATCH[4]}" ]; then rank=$((100 + 10#${BASH_REMATCH[4]})); else rank=900; fi
+NUMERIC_VERSION="${BASH_REMATCH[1]}.$((BASH_REMATCH[2] * 1000 + rank))"
+export NUMERIC_VERSION
 
 DIST="${DIST:-$ROOT/dist/release}"
 mkdir -p "$DIST"

@@ -40,8 +40,12 @@ if [ "$SKIP_BUILD" = 0 ]; then
     cd "$ROOT"
     host="$(rustc -vV | sed -n 's/^host: //p')"
     sysroot="$(rustc --print sysroot)"
-    export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-fuse-ld=lld -C link-arg=-B$sysroot/lib/rustlib/$host/bin/gcc-ld"
-    cargo build --release --locked -p shotcraft
+    # Named after its contents: cargo links again when an argument changes, not when the file behind it does.
+    compat="$CARGO_TARGET_DIR/glibc-compat-$(sha256 "$HERE/glibc-compat.c").o"
+    mkdir -p "$CARGO_TARGET_DIR"
+    cc -O2 -fPIC -fvisibility=hidden -c "$HERE/glibc-compat.c" -o "$compat"
+    cargo rustc --release --locked -p shotcraft -- \
+      -C link-arg=-fuse-ld=lld -C "link-arg=-B$sysroot/lib/rustlib/$host/bin/gcc-ld" -C "link-arg=$compat"
   )
 fi
 WORK="$CARGO_TARGET_DIR/linux-package"

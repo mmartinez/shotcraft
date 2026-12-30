@@ -3,7 +3,7 @@
   ShotCraft MSI, built by package.ps1 with WiX Toolset v5 (the `wix` dotnet tool, version 5.0.2).
   (No double hyphens in this comment: XML forbids them, so the install command is in package.ps1.)
 
-    wix build shotcraft.wxs -arch x64 -d Version=0.1.0 -d BinDir=... -d DocDir=... -d IconPath=... -o out.msi
+    wix build shotcraft.wxs -arch x64 -d Version=0.1.102 -d FullVersion=0.1.0-beta.2 -d BinDir=... -d DocDir=... -d IconPath=... -o out.msi
 
   Per-machine install into Program Files\ShotCraft with a Start Menu shortcut, which starts the
   tray icon and global shortcuts. No setup wizard: Windows Installer shows only its progress
@@ -13,7 +13,7 @@
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package
-      Name="ShotCraft"
+      Name="ShotCraft $(var.FullVersion)"
       Manufacturer="The ShotCraft contributors"
       Version="$(var.Version)"
       UpgradeCode="14234891-162C-4CCA-B023-2A755F520787"
@@ -21,8 +21,8 @@
       Compressed="yes"
       Language="1033">
     <SummaryInformation Description="ShotCraft screenshot tool" Manufacturer="The ShotCraft contributors" />
-    <!-- MSI versions are numeric, so 0.1.0-beta.1 and 0.1.0-beta.2 are both 0.1.0: allow same-version
-         upgrades so successive pre-releases replace each other. -->
+    <!-- Version is a number that grows with every release, betas too (see package.ps1), so an older installer cannot
+         replace a newer version. Same-version upgrades let a rebuilt installer replace the first build of that version. -->
     <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of ShotCraft is already installed." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
