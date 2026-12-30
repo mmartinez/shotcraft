@@ -3,17 +3,18 @@
 
 use crate::{Result, config};
 
-/// Whether ShotCraft starts at login, or `None` where the system cannot do it (macOS before 13).
+/// Whether ShotCraft starts at login, or `None` where it is not on offer: on macOS before 13, and in a scratch run,
+/// which must leave the user's own login item alone.
 pub fn is_on() -> Option<bool> {
-    system::is_on()
+    if config::home_override().is_some() { None } else { system::is_on() }
 }
 
 pub fn set(on: bool) -> Result<()> {
     system::set(on)
 }
 
-/// For the tray daemon: if ShotCraft starts at login, let this copy be the one. After an update the login item can
-/// still name the old AppImage or the old folder of a .zip. A scratch run leaves the user's login item alone.
+/// For the tray daemon: if the program in the login item is gone, as an old AppImage or the folder of an old .zip can be
+/// after an update, this copy takes its place. One that is still there may be the installed copy or the user's own script.
 pub fn refresh() -> Result<()> {
     if config::home_override().is_some() { Ok(()) } else { system::refresh() }
 }
@@ -21,9 +22,9 @@ pub fn refresh() -> Result<()> {
 #[cfg(target_os = "linux")]
 mod system {
     use std::io::ErrorKind;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
-    use super::desktop_entry::{desktop_entry, differs_only_in_program, start_command, starts};
+    use super::desktop_entry::{desktop_entry, program, start_command, starts};
     use crate::share::installed_path;
     use crate::{APP_ID, Error, Result, doc};
 
@@ -62,10 +63,9 @@ mod system {
 
     pub fn refresh() -> Result<()> {
         let path = entry_path()?;
-        let old = std::fs::read_to_string(&path).unwrap_or_default();
-        let new = this_entry()?;
-        if starts(&old) && old != new && differs_only_in_program(&old, &new) {
-            doc::write_atomic(&path, new.as_bytes())?;
+        let entry = std::fs::read_to_string(&path).unwrap_or_default();
+        if program(&entry).is_some_and(|program| !Path::new(&program).exists()) {
+            doc::write_atomic(&path, this_entry()?.as_bytes())?;
         }
         Ok(())
     }
@@ -77,10 +77,12 @@ mod system {
 
     use crate::Result;
 
+    const NAME: &str = "ShotCraft";
+
     fn login_item() -> Result<AutoLaunch> {
         let program = std::env::current_exe()?;
         let item = AutoLaunchBuilder::new()
-            .set_app_name("ShotCraft")
+            .set_app_name(NAME)
             .set_app_path(&program.to_string_lossy())
             .set_macos_launch_mode(MacOSLaunchMode::SMAppService)
             .set_windows_enable_mode(WindowsEnableMode::CurrentUser)
@@ -98,10 +100,26 @@ mod system {
         result.map_err(Into::into)
     }
 
+    #[cfg(windows)]
     pub fn refresh() -> Result<()> {
-        // macOS finds the app by its identifier, wherever it is.
-        if cfg!(windows) && is_on() == Some(true) { set(true) } else { Ok(()) }
+        let key = windows_registry::CURRENT_USER.open(r"Software\Microsoft\Windows\CurrentVersion\Run");
+        let command = key.and_then(|key| key.get_string(NAME)).unwrap_or_default();
+        let gone = super::only_program(&command).is_some_and(|program| !std::path::Path::new(program).exists());
+        if gone && is_on() == Some(true) { set(true) } else { Ok(()) }
     }
+
+    /// macOS finds the app by its identifier, wherever it is.
+    #[cfg(not(windows))]
+    pub fn refresh() -> Result<()> {
+        Ok(())
+    }
+}
+
+/// The program in a command that consists of its path in quotes, as `auto_launch` writes it on Windows. `None` for
+/// any other command: someone has edited it.
+#[cfg(any(windows, test))]
+fn only_program(command: &str) -> Option<&str> {
+    command.strip_prefix('"')?.strip_suffix('"').filter(|path| !path.contains('"'))
 }
 
 /// The file in the user's autostart folder (freedesktop.org Autostart and Desktop Entry specifications).
@@ -138,15 +156,15 @@ mod desktop_entry {
         has("Type", "Application") && !has("Hidden", "true") && !has("X-GNOME-Autostart-enabled", "false")
     }
 
-    /// Whether `old` is an entry of ours for another copy of ShotCraft, and not one that someone has edited.
-    pub fn differs_only_in_program(old: &str, new: &str) -> bool {
-        // One quoted path. Another quote that is not an escaped one of `desktop_entry` starts a second argument.
-        let is_program = |line: &str| {
-            let path = line.strip_prefix("Exec=\"").and_then(|line| line.strip_suffix(UNPACK).or(line.strip_suffix('"')));
-            path.is_some_and(|path| !path.replace(r"\\\\", "").replace(r#"\\""#, "").contains('"'))
+    /// The program in an entry that is just as `desktop_entry` writes it, or `None` if someone has edited it.
+    pub fn program(entry: &str) -> Option<String> {
+        let exec = entry.lines().find_map(|line| line.strip_prefix("Exec=\""))?;
+        let (quoted, unpack) = match exec.strip_suffix(UNPACK) {
+            Some(quoted) => (quoted, true),
+            None => (exec.strip_suffix('"')?, false),
         };
-        let rest = |entry: &str| entry.lines().filter(|line| !is_program(line)).map(str::to_owned).collect::<Vec<_>>();
-        rest(old) == rest(new)
+        let program = quoted.replace(r#"\\""#, "\"").replace(r"\\`", "`").replace(r"\\$", "$").replace(r"\\\\", r"\");
+        (desktop_entry(&program, unpack) == entry).then_some(program)
     }
 }
 
@@ -155,6 +173,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::desktop_entry::*;
+    use super::only_program;
 
     #[test]
     fn an_appimage_starts_its_file_not_the_unpacked_folder() {
@@ -189,16 +208,26 @@ mod tests {
     }
 
     #[test]
-    fn only_our_own_entry_moves_to_another_copy() {
-        let new = desktop_entry("/home/me/new.AppImage", false);
-        assert!(differs_only_in_program(&desktop_entry("/home/me/old.AppImage", false), &new));
-        assert!(differs_only_in_program(&desktop_entry("/home/me/old.AppImage", true), &new));
-        let edited = |from: &str, to: &str| desktop_entry("/home/me/old.AppImage", false).replace(from, to);
-        assert!(differs_only_in_program(&desktop_entry("/home/me/\"old\\\" \\", false), &new), "quotes and backslashes in its path");
-        assert!(!differs_only_in_program(&edited("Exec=\"", "Exec=env -u WAYLAND_DISPLAY \""), &new));
-        assert!(!differs_only_in_program(&edited("Exec=\"", "Exec=\"/usr/bin/env\" \"-u\" \"WAYLAND_DISPLAY\" \""), &new));
-        assert!(!differs_only_in_program(&edited("Exec=\"", "Exec=\"/opt/wrapper\\\\\\\\\" \""), &new), "a program that ends in a backslash");
-        assert!(!differs_only_in_program(&edited(".AppImage\"", ".AppImage\" --verbose"), &new));
-        assert!(!differs_only_in_program(&edited("Name=", "X-GNOME-Autostart-Delay=5\nName="), &new));
+    fn an_unedited_entry_tells_its_program() {
+        for path in ["/usr/bin/shotcraft", "/home/me/My Apps/S.AppImage", "/a/$x `y` \"z\" \\", "/a/\\\"\\$\\\\"] {
+            assert_eq!(program(&desktop_entry(path, false)).as_deref(), Some(path));
+            assert_eq!(program(&desktop_entry(path, true)).as_deref(), Some(path));
+        }
+        let edited = |from: &str, to: &str| program(&desktop_entry("/a/S.AppImage", false).replace(from, to));
+        assert_eq!(edited("Exec=\"", "Exec=env -u WAYLAND_DISPLAY \""), None);
+        assert_eq!(edited("Exec=\"", "Exec=\"/usr/bin/env\" \"-u\" \"WAYLAND_DISPLAY\" \""), None);
+        assert_eq!(edited("Exec=\"", "Exec=\"/opt/wrapper\\\\\\\\\" \""), None, "a first program that ends in a backslash");
+        assert_eq!(edited(".AppImage\"", ".AppImage\" --verbose"), None);
+        assert_eq!(edited("Name=", "Hidden=true\nName="), None);
+        assert_eq!(program(""), None);
+    }
+
+    #[test]
+    fn a_command_on_windows_is_ours_if_it_is_only_a_program() {
+        assert_eq!(only_program(r#""C:\Program Files\ShotCraft\shotcraft.exe""#), Some(r"C:\Program Files\ShotCraft\shotcraft.exe"));
+        assert_eq!(only_program(r#""C:\ShotCraft\shotcraft.exe" --verbose"#), None);
+        assert_eq!(only_program(r#""C:\wrapper.exe" "C:\ShotCraft\shotcraft.exe""#), None);
+        assert_eq!(only_program(r"C:\Users\me\start.cmd"), None);
+        assert_eq!(only_program(""), None);
     }
 }

@@ -3,7 +3,7 @@
 
 use std::str::FromStr;
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::SystemTime;
 
 use egui::{
     Align2, Color32, ComboBox, DragValue, FontFamily, FontId, Frame, Key, Margin, Modifiers, Response, RichText, Role, Sense, Stroke, StrokeKind, TextEdit,
@@ -51,6 +51,7 @@ const HELP_GAP: f32 = 2.0;
 struct SettingsApp {
     settings: Settings,
     saved: Settings,
+    modified: Option<SystemTime>,
     tab: Tab,
     recording: Option<usize>,
     /// Why the last key combination was rejected while recording a shortcut.
@@ -67,12 +68,14 @@ pub fn run(tab: Option<String>) -> anyhow::Result<()> {
     // The Shortcuts page has one more group on macOS.
     let height = if cfg!(target_os = "macos") { 632.0 } else { 560.0 };
     let builder = egui::ViewportBuilder::default().with_title("ShotCraft Settings").with_inner_size(vec2(780.0, height)).with_resizable(false);
+    let modified = Settings::modified();
     let settings = Settings::load();
     let login = StartAtLogin::ask();
     theme::run("shotcraft-settings", builder, move |ctx| SettingsApp {
         headers_text: settings.upload.headers.join("\n"),
         saved: settings.clone(),
         settings,
+        modified,
         tab,
         recording: None,
         shortcut_error: None,
@@ -82,9 +85,7 @@ pub fn run(tab: Option<String>) -> anyhow::Result<()> {
             let size = size as usize;
             ctx.load_texture("app-icon", egui::ColorImage::from_rgba_unmultiplied([size, size], &rgba), egui::TextureOptions::LINEAR)
         }),
-    })?;
-    mac_keys::finish();
-    Ok(())
+    })
 }
 
 /// global-hotkey name for an egui key (`KeyA`, `Digit1`, `F5`, …).
@@ -648,9 +649,14 @@ impl SettingsApp {
 
 impl eframe::App for SettingsApp {
     fn ui(&mut self, root: &mut Ui, _frame: &mut eframe::Frame) {
-        if mac_keys::poll(&mut self.settings.hotkeys) {
-            root.ctx().request_repaint_after(Duration::from_secs(1));
+        mac_keys::poll();
+        let modified = Settings::modified();
+        // Changed by `poll`, another window or the tray daemon. What could not be saved here stays.
+        if modified != self.modified && self.settings == self.saved {
+            self.settings = Settings::load();
+            self.saved = self.settings.clone();
         }
+        self.modified = modified;
         self.login.poll(root.ctx());
         let sidebar = Frame::side_top_panel(root.style()).inner_margin(Margin::symmetric(10, 14));
         egui::Panel::left("tabs").exact_size(188.0).resizable(false).frame(sidebar).show(root, |ui| {
@@ -687,6 +693,9 @@ impl eframe::App for SettingsApp {
             });
         });
         if self.settings != self.saved {
+            if self.settings.hotkeys != self.saved.hotkeys {
+                mac_keys::forget();
+            }
             // Only what changed here goes to disk, over the newest settings, so an editor's palette or preset edits survive.
             match self.settings.save_changes(&self.saved) {
                 Ok(merged) => {

@@ -1,13 +1,13 @@
 //! Shift+Cmd+3, 4 and 5, the screenshot keys people know from the Mac. macOS answers them itself until the user
 //! turns its own screenshot shortcuts off, so ShotCraft waits for that before it takes them.
 
+use std::path::PathBuf;
 use std::str::FromStr;
-use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use global_hotkey::hotkey::HotKey;
 
-use shotcraft_engine::config::{Hotkeys, Settings};
+use shotcraft_engine::config::{Hotkeys, Settings, run_dir};
 use shotcraft_engine::share;
 
 use crate::platform::{self, SystemShortcut};
@@ -34,15 +34,24 @@ const SHIFT_CMD: i64 = 0x12_0000;
 /// The flags of Shift, Control, Option and Command.
 const MODIFIERS: i64 = 0x1e_0000;
 
-const TURN_OFF: &str = "In Keyboard Shortcuts, click Screenshots and turn off the ones with Shift+Cmd+3, 4 and 5. ShotCraft then takes them over.";
+const TURN_OFF: &str = "In Keyboard Shortcuts, click Screenshots and turn off the ones with Shift+Cmd+3, 4 and 5.";
+const TURN_OFF_AND_WAIT: &str = "In Keyboard Shortcuts, click Screenshots and turn off the ones with Shift+Cmd+3, 4 and 5. ShotCraft then takes them over.";
 const TURN_OFF_OTHER: &str = "Another shortcut in Keyboard Shortcuts uses these keys, not one of those for screenshots. Turn it off or give it other keys.";
 
-/// Set while the user wants the keys but has not turned macOS's shortcuts off yet: ShotCraft's shortcuts at that
-/// moment. Every process shows one window.
-static WAITING: Mutex<Option<Hotkeys>> = Mutex::new(None);
+/// This file is there while the user wants the keys but has not turned macOS's shortcuts off yet. All windows and the
+/// tray daemon look for it, because the window with the button may be closed by then.
+fn wanted() -> PathBuf {
+    run_dir().join("mac-keys")
+}
 
-fn waiting() -> MutexGuard<'static, Option<Hotkeys>> {
-    WAITING.lock().unwrap_or_else(PoisonError::into_inner)
+fn want() -> std::io::Result<()> {
+    std::fs::create_dir_all(run_dir())?;
+    std::fs::write(wanted(), "")
+}
+
+/// The user has changed a shortcut meanwhile, so ShotCraft must not replace any.
+pub(crate) fn forget() {
+    let _ = std::fs::remove_file(wanted());
 }
 
 /// The keys that macOS itself answers, each with the number of the shortcut that does. macOS stores only shortcuts
@@ -86,36 +95,17 @@ fn open_settings() {
     }
 }
 
-/// Once the user, who wants the keys, has turned macOS's shortcuts off, saves them and updates `hotkeys`. Returns
-/// whether that is still to come. Any other change to the shortcuts meanwhile means the user has decided otherwise.
-/// Call it for every frame of a window with a `row`, also while it shows another page.
-pub(crate) fn poll(hotkeys: &mut Hotkeys) -> bool {
-    let mut waiting = waiting();
-    let Some(before) = waiting.take_if(|before| before != hotkeys || taken(&platform::changed_system_shortcuts()).is_empty()) else {
-        return waiting.is_some();
-    };
-    if before == *hotkeys {
-        let take = |s: &mut Settings| {
-            if s.hotkeys == before {
-                take_over(&mut s.hotkeys);
-            }
-        };
-        match Settings::update(take) {
-            Ok(saved) => *hotkeys = saved.hotkeys,
-            Err(e) => share::warn("Could not save the shortcuts", &e.to_string()),
-        }
-    }
-    false
-}
-
-/// Once the window is closed: go on for ten minutes if the user has yet to turn macOS's shortcuts off. Without
-/// this, the keys would do nothing at all afterwards.
-pub(crate) fn finish() {
-    for _ in 0..600 {
-        if !poll(&mut Settings::load().hotkeys) {
-            break;
-        }
-        std::thread::sleep(Duration::from_secs(1));
+/// Takes the keys over once the user, who wants them, has turned macOS's shortcuts off. For the tray daemon every few
+/// seconds, and for every frame of a window with a `row`.
+pub fn poll() {
+    if cfg!(target_os = "macos")
+        && wanted().exists()
+        && taken(&platform::changed_system_shortcuts()).is_empty()
+        // Only one process can remove the file, and only that one saves.
+        && std::fs::remove_file(wanted()).is_ok()
+        && let Err(e) = Settings::update(|s| take_over(&mut s.hotkeys))
+    {
+        share::warn("Could not save the shortcuts", &e.to_string());
     }
 }
 
@@ -124,25 +114,33 @@ pub(crate) fn finish() {
 pub(crate) fn row(rows: &mut Rows<'_>, hotkeys: &Hotkeys) -> Option<&'static str> {
     let taken = taken(&platform::changed_system_shortcuts());
     let clash = hotkeys.entries().iter().any(|(_, keys)| taken.iter().any(|(key, _)| same(keys, key.binding)));
-    let blocked = clash || !taken.is_empty() && waiting().is_some();
+    let waiting = !taken.is_empty() && wanted().exists();
+    let blocked = clash || waiting;
     let help = if blocked { "macOS still uses them" } else { "The keys you know from the Mac" };
     rows.row("Shift+Cmd+3, 4 and 5", Some(help), |ui| {
         if blocked {
+            // To notice what the user does in the macOS settings.
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
             if ui.button("Open Keyboard Settings").clicked() {
                 open_settings();
             }
         } else if in_use(hotkeys) {
             done(ui, "In use");
         } else if ui.button("Use These Keys").clicked() {
-            *waiting() = Some(hotkeys.clone());
             ui.ctx().request_repaint();
-            if !taken.is_empty() {
+            if let Err(e) = want() {
+                share::warn("Could not save the shortcuts", &e.to_string());
+            } else if !taken.is_empty() {
                 open_settings();
             }
         }
     });
     let elsewhere = taken.iter().all(|(_, by)| !SCREENSHOTS.contains(by));
-    blocked.then_some(if elsewhere { TURN_OFF_OTHER } else { TURN_OFF })
+    blocked.then_some(match (elsewhere, waiting) {
+        (true, _) => TURN_OFF_OTHER,
+        (false, true) => TURN_OFF_AND_WAIT,
+        (false, false) => TURN_OFF,
+    })
 }
 
 #[cfg(test)]

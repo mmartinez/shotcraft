@@ -58,6 +58,8 @@ xcap = "0.9"
 # platform-specific
 drag = "2"
 embed-manifest = "1.5"
+# Already in the tree through auto-launch, which writes the login item on Windows but cannot read it back.
+windows-registry = "0.6"
 wl-clipboard-rs = "0.9"
 x11rb = "0.14"
 objc2 = "0.6"

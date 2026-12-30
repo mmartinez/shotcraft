@@ -4757,6 +4757,7 @@ dependencies = [
  "shotcraft-doc",
  "thiserror 2.0.27",
  "ureq",
+ "windows-registry",
  "wl-clipboard-rs",
  "x11rb 0.14.0",
  "xcap",

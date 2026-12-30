@@ -17,7 +17,7 @@ use winit::window::WindowId;
 
 use shotcraft_engine::config::{Settings, State, run_dir};
 use shotcraft_engine::{autostart, capture, share};
-use shotcraft_ui_egui::{theme, welcome};
+use shotcraft_ui_egui::{mac_keys, theme, welcome};
 
 enum UserEvent {
     Hotkey(GlobalHotKeyEvent),
@@ -211,6 +211,7 @@ impl ApplicationHandler<UserEvent> for Daemon {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if Instant::now() >= self.next_check {
+            mac_keys::poll();
             self.reload_if_changed();
             self.next_check = Instant::now() + Duration::from_secs(2);
         }
