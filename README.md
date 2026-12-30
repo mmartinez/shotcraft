@@ -121,6 +121,9 @@ The launcher's right-click menu offers the capture modes directly.
 - macOS: ShotCraft asks for the Screen Recording permission on its first start.
   The builds are not code-signed yet, so macOS may want it again after an update: remove ShotCraft from the list in the privacy settings, then add it again.
   Auto-scroll in scrolling capture also needs Accessibility permission, because it moves the pointer and scrolls.
+  If you choose your own shortcuts, include Control or Command: macOS holds back all others while an app protects what you type, such as a terminal with Secure Keyboard Entry.
+  VoiceOver uses Control+Option for its own commands, as ShotCraft's default shortcuts do.
+  If you use VoiceOver, choose other shortcuts in ShotCraft's settings, or set the VoiceOver modifier to Caps Lock in VoiceOver Utility.
   The capture overlay raises its windows above the menu bar and Dock.
 - Wayland: ShotCraft's global shortcuts and window placement need X11.
   On a Wayland session, bind your desktop's shortcuts to the subcommands instead.
