@@ -442,6 +442,16 @@ fn nav_item(ui: &mut Ui, glyph: &str, label: &str, selected: bool) -> Response {
 }
 
 impl SettingsApp {
+    /// Shows what `mac_keys::poll`, another window or the tray daemon has saved.
+    fn reload(&mut self, settings: Settings) {
+        // The field has its own text, which can hold half a header. Left as it is, its token would go to a new URL.
+        if settings.upload.headers != self.settings.upload.headers {
+            self.headers_text = settings.upload.headers.join("\n");
+        }
+        self.saved = settings.clone();
+        self.settings = settings;
+    }
+
     fn general(&mut self, ui: &mut Ui) {
         self.login.show(ui);
         let s = &mut self.settings;
@@ -651,10 +661,9 @@ impl eframe::App for SettingsApp {
     fn ui(&mut self, root: &mut Ui, _frame: &mut eframe::Frame) {
         mac_keys::poll();
         let modified = Settings::modified();
-        // Changed by `poll`, another window or the tray daemon. What could not be saved here stays.
+        // What could not be saved here stays.
         if modified != self.modified && self.settings == self.saved {
-            self.settings = Settings::load();
-            self.saved = self.settings.clone();
+            self.reload(Settings::load());
         }
         self.modified = modified;
         self.login.poll(root.ctx());
@@ -722,6 +731,31 @@ mod tests {
         }
         assert!(binding(Modifiers::NONE, Key::A).is_none(), "bare letters are rejected");
         assert!(binding(Modifiers::NONE, Key::F9).is_some(), "bare F-keys are allowed");
+    }
+
+    #[test]
+    fn the_headers_field_follows_the_upload_url_of_another_window() {
+        let mut settings = Settings::default();
+        settings.upload.headers = vec!["Authorization: old".into()];
+        let mut app = SettingsApp {
+            saved: settings.clone(),
+            settings: settings.clone(),
+            modified: None,
+            tab: Tab::Cloud,
+            recording: None,
+            shortcut_error: None,
+            login: StartAtLogin { on: None, left: false },
+            error: None,
+            headers_text: "Authorization: old\nX-Hal".into(),
+            icon: None,
+        };
+        settings.show_crosshair = !settings.show_crosshair;
+        app.reload(settings.clone());
+        assert_eq!(app.headers_text, "Authorization: old\nX-Hal", "someone is still typing");
+        settings.upload.url = "https://new.example/upload".into();
+        settings.upload.headers = vec!["Authorization: new".into()];
+        app.reload(settings);
+        assert_eq!(app.headers_text, "Authorization: new", "the old token must not go to the new URL");
     }
 
     #[test]
