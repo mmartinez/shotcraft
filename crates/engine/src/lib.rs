@@ -23,8 +23,8 @@ pub enum Error {
     Json(#[from] serde_json::Error),
     #[error("screen capture: {0}")]
     Capture(#[from] xcap::XCapError),
-    #[error("screen capture failed (on macOS, grant Screen Recording permission): {0}")]
-    ScreenRecording(xcap::XCapError),
+    #[error("macOS does not let this app record the screen. Allow it in the macOS privacy settings, under Screen Recording.")]
+    NoScreenAccess,
     #[error("no monitors found")]
     NoMonitors,
     #[error("the display used for that capture (id {0}) is no longer connected")]

@@ -142,8 +142,12 @@ pub fn run(mode: Mode, preset: Option<Preset>) -> anyhow::Result<Option<Outcome>
         finished: false,
         monitors,
     };
-    let options =
-        eframe::NativeOptions { viewport: monitor_builder(&app.monitors[root], "ShotCraft capture"), renderer: eframe::Renderer::Glow, ..Default::default() };
+    let options = eframe::NativeOptions {
+        viewport: monitor_builder(&app.monitors[root], "ShotCraft capture"),
+        renderer: eframe::Renderer::Glow,
+        event_loop_builder: platform::menu_bar_only(),
+        ..Default::default()
+    };
     eframe::run_native(
         "shotcraft-overlay",
         options,
