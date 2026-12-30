@@ -99,14 +99,8 @@ gh pr-artifact publish "$(gh pr view --json url --jq .url)" --name ui-pictures -
 
 `pictures.md` shows each picture, as in `![Settings before](before.png)`, and says what to look at.
 Repeat `--attach` for every picture it shows.
-
-An artifact belongs to one commit, so after another push it is no longer listed by default.
-If the push changed the look, publish again under the same name; otherwise move the artifact to the new commit:
-
-```sh
-gh pr-artifact edit "$(gh pr view --json url --jq .url)" ui-pictures --commit "$(git rev-parse HEAD)"
-```
-
+The artifact belongs to the commit that was newest when you published it, so after another push it is no longer listed by default.
+Run the command again then, with new pictures if the look changed.
 Anyone can see the pictures, so take them with a scratch `SHOTCRAFT_HOME` and nothing private on the screen.
 
 ## Agents and the command registry
