@@ -2,16 +2,16 @@
 //! The daemon opens this on the first start and whenever macOS does not let ShotCraft record the screen.
 
 use std::cell::Cell;
-use std::fs::File;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use egui::{Align, Button, Color32, Frame, Key, Layout, Margin, RichText, TextureHandle, Ui, ViewportCommand, vec2};
 use egui_phosphor::regular as icon;
 
-use shotcraft_engine::config::{Settings, State};
+use shotcraft_engine::config::{Settings, State, run_dir};
 use shotcraft_engine::{capture, share};
 
 use crate::settings_view::{group, medium, on_wayland, shortcut_keys, wayland_banner};
@@ -31,34 +31,48 @@ const WHERE_IS_IT: &str = if cfg!(target_os = "macos") {
 
 struct Welcome {
     settings: Settings,
+    settings_modified: Option<SystemTime>,
     allowed: Arc<AtomicBool>,
     try_it: Rc<Cell<bool>>,
     icon: Option<TextureHandle>,
-    _slot: File,
+}
+
+/// Names the process that shows the window. A newer window writes itself in and `close` removes the file; a
+/// window that no longer finds itself in there closes.
+fn current_window() -> PathBuf {
+    run_dir().join("welcome")
+}
+
+/// Close the window, whichever process shows it.
+pub fn close() {
+    let _ = std::fs::remove_file(current_window());
 }
 
 pub fn run() -> anyhow::Result<()> {
-    let (slot, lock) = theme::claim_slot("welcome")?;
-    if slot > 0 {
-        if !capture::screen_access() {
-            share::warn("ShotCraft can't record the screen yet", "Turn it on in System Settings, then try again.");
-        }
-        return Ok(());
-    }
+    std::fs::create_dir_all(run_dir())?;
+    std::fs::write(current_window(), std::process::id().to_string())?;
     let height = if cfg!(target_os = "macos") { 544.0 } else { 384.0 } + if on_wayland() { 84.0 } else { 0.0 };
     let builder = egui::ViewportBuilder::default().with_title("Welcome to ShotCraft").with_inner_size(vec2(460.0, height)).with_resizable(false);
     let try_it = Rc::new(Cell::new(false));
-    let app_try_it = try_it.clone();
-    theme::run("shotcraft-welcome", builder, move |ctx| Welcome {
-        settings: Settings::load(),
-        allowed: watch_access(ctx),
-        try_it: app_try_it,
-        icon: theme::app_icon(128).map(|(rgba, size)| {
-            let size = size as usize;
-            ctx.load_texture("app-icon", egui::ColorImage::from_rgba_unmultiplied([size, size], &rgba), egui::TextureOptions::LINEAR)
-        }),
-        _slot: lock,
+    let replaced = Arc::new(AtomicBool::new(false));
+    let (app_try_it, app_replaced) = (try_it.clone(), replaced.clone());
+    theme::run("shotcraft-welcome", builder, move |ctx| {
+        let allowed = Arc::new(AtomicBool::new(capture::screen_access()));
+        watch(ctx.clone(), allowed.clone(), app_replaced);
+        Welcome {
+            settings: Settings::load(),
+            settings_modified: Settings::modified(),
+            allowed,
+            try_it: app_try_it,
+            icon: theme::app_icon(128).map(|(rgba, size)| {
+                let size = size as usize;
+                ctx.load_texture("app-icon", egui::ColorImage::from_rgba_unmultiplied([size, size], &rgba), egui::TextureOptions::LINEAR)
+            }),
+        }
     })?;
+    if replaced.load(Ordering::Relaxed) {
+        return Ok(());
+    }
     // Only once the user has closed it: macOS restarts the app when the permission is turned on, and the window
     // should come back then to say that it worked.
     State::update(|s| s.welcomed = true);
@@ -70,20 +84,21 @@ pub fn run() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Whether ShotCraft may record the screen, kept up to date until the answer is yes.
-fn watch_access(ctx: &egui::Context) -> Arc<AtomicBool> {
-    let allowed = Arc::new(AtomicBool::new(capture::screen_access()));
-    if !allowed.load(Ordering::Relaxed) {
-        let (allowed, ctx) = (allowed.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            while !share::screen_access() {
-                std::thread::sleep(Duration::from_secs(1));
+/// Follow what happens outside the window, once a second: the permission turned on or off, shortcuts changed in
+/// Settings (`ui` reloads them), and a newer window or ShotCraft quitting, which both close this one.
+fn watch(ctx: egui::Context, allowed: Arc<AtomicBool>, replaced: Arc<AtomicBool>) {
+    let me = std::process::id().to_string();
+    std::thread::spawn(move || {
+        while std::fs::read_to_string(current_window()).is_ok_and(|id| id == me) {
+            if cfg!(target_os = "macos") {
+                allowed.store(share::screen_access(), Ordering::Relaxed);
             }
-            allowed.store(true, Ordering::Relaxed);
             ctx.request_repaint();
-        });
-    }
-    allowed
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        replaced.store(true, Ordering::Relaxed);
+        ctx.send_viewport_cmd(ViewportCommand::Close);
+    });
 }
 
 /// Small print in the normal text colour, because these are instructions.
@@ -117,9 +132,11 @@ impl Welcome {
                 if allowed {
                     ui.label("Allowed");
                     ui.label(RichText::new(icon::CHECK_CIRCLE).size(18.0).color(theme::ACCENT));
-                } else if ui.add(primary("Open System Settings")).clicked() {
+                } else if ui.add(primary("Open Privacy Settings")).clicked() {
                     capture::request_screen_access();
-                    platform::open_screen_recording_settings();
+                    if !platform::open_screen_recording_settings() {
+                        share::warn("Could not open the privacy settings", "Open them yourself and turn on Screen Recording for ShotCraft.");
+                    }
                 }
             });
         });
@@ -155,6 +172,11 @@ impl eframe::App for Welcome {
         let ctx = &root.ctx().clone();
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+        let modified = Settings::modified();
+        if modified != self.settings_modified {
+            self.settings = Settings::load();
+            self.settings_modified = modified;
         }
         let allowed = self.allowed.load(Ordering::Relaxed);
         let frame = Frame::central_panel(&ctx.global_style()).inner_margin(Margin::same(24));

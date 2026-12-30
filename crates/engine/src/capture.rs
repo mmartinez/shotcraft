@@ -99,13 +99,10 @@ pub fn request_screen_access() {
     objc2_core_graphics::CGRequestScreenCaptureAccess();
 }
 
-/// Without the permission macOS hands out pictures of the bare desktop, so stop before taking one.
+/// Without the permission macOS hands out pictures of the bare desktop, so stop before taking one. Asking for
+/// it is up to the windows: an agent's capture must not open a macOS dialog.
 fn require_screen_access() -> Result<()> {
-    if screen_access() {
-        return Ok(());
-    }
-    request_screen_access();
-    Err(Error::NoScreenAccess)
+    if screen_access() { Ok(()) } else { Err(Error::NoScreenAccess) }
 }
 
 fn capture_image(m: &xcap::Monitor) -> Result<RgbaImage> {

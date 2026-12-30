@@ -10,6 +10,8 @@ use egui::{
 use shotcraft_engine::config::run_dir;
 use shotcraft_engine::doc::fonts;
 
+use crate::platform;
+
 /// Desktop app id: the window class on X11, the app id on Wayland, and the name of the
 /// desktop entry and theme icons in packaging/linux.
 pub const APP_ID: &str = "io.github.mmartinez.shotcraft";
@@ -128,12 +130,13 @@ pub fn run<A: eframe::App + 'static>(name: &str, viewport: egui::ViewportBuilder
     if let Some((rgba, size)) = app_icon(64) {
         viewport = viewport.with_icon(egui::IconData { rgba, width: size, height: size });
     }
-    let options = eframe::NativeOptions { viewport, renderer: eframe::Renderer::Glow, ..Default::default() };
+    let options = eframe::NativeOptions { viewport, renderer: eframe::Renderer::Glow, event_loop_builder: platform::menu_bar_only(), ..Default::default() };
     eframe::run_native(
         name,
         options,
         Box::new(|cc| {
             setup(&cc.egui_ctx);
+            platform::open_in_front(&cc.egui_ctx);
             Ok(Box::new(make(&cc.egui_ctx)))
         }),
     )

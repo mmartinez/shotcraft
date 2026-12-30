@@ -23,7 +23,7 @@ pub enum Error {
     Json(#[from] serde_json::Error),
     #[error("screen capture: {0}")]
     Capture(#[from] xcap::XCapError),
-    #[error("macOS does not let this app record the screen. Turn it on in System Settings > Privacy & Security > Screen & System Audio Recording.")]
+    #[error("macOS does not let this app record the screen. Allow it in the macOS privacy settings, under Screen Recording.")]
     NoScreenAccess,
     #[error("no monitors found")]
     NoMonitors,

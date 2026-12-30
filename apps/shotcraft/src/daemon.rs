@@ -17,7 +17,7 @@ use winit::window::WindowId;
 
 use shotcraft_engine::config::{Settings, State, run_dir};
 use shotcraft_engine::{capture, share};
-use shotcraft_ui_egui::theme;
+use shotcraft_ui_egui::{theme, welcome};
 
 enum UserEvent {
     Hotkey(GlobalHotKeyEvent),
@@ -196,7 +196,10 @@ impl ApplicationHandler<UserEvent> for Daemon {
             }
             UserEvent::Hotkey(_) => {}
             UserEvent::Menu(e) => match e.id.as_ref() {
-                "quit" => event_loop.exit(),
+                "quit" => {
+                    welcome::close();
+                    event_loop.exit();
+                }
                 cmd if MENU.iter().flatten().any(|&(_, c)| c == cmd) => share::spawn([cmd]),
                 _ => {}
             },
