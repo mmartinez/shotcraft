@@ -38,20 +38,27 @@ const TURN_OFF: &str = "In Keyboard Shortcuts, click Screenshots and turn off th
 const TURN_OFF_AND_WAIT: &str = "In Keyboard Shortcuts, click Screenshots and turn off the ones with Shift+Cmd+3, 4 and 5. ShotCraft then takes them over.";
 const TURN_OFF_OTHER: &str = "Another shortcut in Keyboard Shortcuts uses these keys, not one of those for screenshots. Turn it off or give it other keys.";
 
-/// This file is there while the user wants the keys but has not turned macOS's shortcuts off yet. All windows and the
-/// tray daemon look for it, because the window with the button may be closed by then.
-fn wanted() -> PathBuf {
+/// A click on the button leaves this file, which stays until ShotCraft has the keys. All windows and the tray daemon
+/// look for it, because the window with the button may be closed by then.
+fn wanted_file() -> PathBuf {
     run_dir().join("mac-keys")
+}
+
+/// Whether the user has clicked the button within the last day. Whoever has not turned macOS's shortcuts off by then has
+/// given up, and does not expect ShotCraft to change its own weeks later.
+fn wanted() -> bool {
+    let clicked = std::fs::metadata(wanted_file()).and_then(|file| file.modified());
+    clicked.is_ok_and(|at| at.elapsed().is_ok_and(|age| age < Duration::from_hours(24)))
 }
 
 fn want() -> std::io::Result<()> {
     std::fs::create_dir_all(run_dir())?;
-    std::fs::write(wanted(), "")
+    std::fs::write(wanted_file(), "")
 }
 
 /// The user has changed a shortcut meanwhile, so ShotCraft must not replace any.
 pub(crate) fn forget() {
-    let _ = std::fs::remove_file(wanted());
+    let _ = std::fs::remove_file(wanted_file());
 }
 
 /// The keys that macOS itself answers, each with the number of the shortcut that does. macOS stores only shortcuts
@@ -99,10 +106,10 @@ fn open_settings() {
 /// seconds, and for every frame of a window with a `row`.
 pub fn poll() {
     if cfg!(target_os = "macos")
-        && wanted().exists()
+        && wanted()
         && taken(&platform::changed_system_shortcuts()).is_empty()
         // Only one process can remove the file, and only that one saves.
-        && std::fs::remove_file(wanted()).is_ok()
+        && std::fs::remove_file(wanted_file()).is_ok()
         && let Err(e) = Settings::update(|s| take_over(&mut s.hotkeys))
     {
         share::warn("Could not save the shortcuts", &e.to_string());
@@ -114,7 +121,7 @@ pub fn poll() {
 pub(crate) fn row(rows: &mut Rows<'_>, hotkeys: &Hotkeys) -> Option<&'static str> {
     let taken = taken(&platform::changed_system_shortcuts());
     let clash = hotkeys.entries().iter().any(|(_, keys)| taken.iter().any(|(key, _)| same(keys, key.binding)));
-    let waiting = !taken.is_empty() && wanted().exists();
+    let waiting = !taken.is_empty() && wanted();
     let blocked = clash || waiting;
     let help = if blocked { "macOS still uses them" } else { "The keys you know from the Mac" };
     rows.row("Shift+Cmd+3, 4 and 5", Some(help), |ui| {
