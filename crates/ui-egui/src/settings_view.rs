@@ -60,6 +60,8 @@ struct SettingsApp {
     /// The last save failure; cleared by the next successful save.
     error: Option<String>,
     headers_text: String,
+    /// Names the text fields of the upload page. A new number gives new fields, which cannot undo to an older text.
+    upload_fields: u32,
     icon: Option<TextureHandle>,
 }
 
@@ -73,6 +75,7 @@ pub fn run(tab: Option<String>) -> anyhow::Result<()> {
     let login = StartAtLogin::ask();
     theme::run("shotcraft-settings", builder, move |ctx| SettingsApp {
         headers_text: settings.upload.headers.join("\n"),
+        upload_fields: 0,
         saved: settings.clone(),
         settings,
         modified,
@@ -442,6 +445,17 @@ fn nav_item(ui: &mut Ui, glyph: &str, label: &str, selected: bool) -> Response {
 }
 
 impl SettingsApp {
+    /// Shows what has been saved, here or by `mac_keys::poll`, the tray daemon or another window.
+    fn show(&mut self, settings: Settings) {
+        if settings.upload != self.settings.upload {
+            // An old token must never be saved with a new URL.
+            self.headers_text = settings.upload.headers.join("\n");
+            self.upload_fields += 1;
+        }
+        self.saved = settings.clone();
+        self.settings = settings;
+    }
+
     fn general(&mut self, ui: &mut Ui) {
         self.login.show(ui);
         let s = &mut self.settings;
@@ -593,6 +607,11 @@ impl SettingsApp {
     }
 
     fn upload(&mut self, ui: &mut Ui) {
+        ui.push_id(self.upload_fields, |ui| self.endpoint(ui));
+        note(ui, "Uploads send the capture as a multipart/form-data POST and copy the link from the response.");
+    }
+
+    fn endpoint(&mut self, ui: &mut Ui) {
         let u = &mut self.settings.upload;
         let headers_text = &mut self.headers_text;
         group(ui, "Endpoint", |rows| {
@@ -609,7 +628,6 @@ impl SettingsApp {
                 }
             });
         });
-        note(ui, "Uploads send the capture as a multipart/form-data POST and copy the link from the response.");
     }
 
     fn advanced(&mut self, ui: &mut Ui) {
@@ -651,10 +669,9 @@ impl eframe::App for SettingsApp {
     fn ui(&mut self, root: &mut Ui, _frame: &mut eframe::Frame) {
         mac_keys::poll();
         let modified = Settings::modified();
-        // `poll`, the tray daemon or another window may have changed the shortcuts. What could not be saved here stays.
-        if modified != self.modified && self.settings.hotkeys == self.saved.hotkeys {
-            self.saved.hotkeys = Settings::load().hotkeys;
-            self.settings.hotkeys = self.saved.hotkeys.clone();
+        // What could not be saved here stays.
+        if modified != self.modified && self.settings == self.saved {
+            self.show(Settings::load());
         }
         self.modified = modified;
         self.login.poll(root.ctx());
@@ -699,8 +716,7 @@ impl eframe::App for SettingsApp {
             // Only what changed here goes to disk, over the newest settings, so an editor's palette or preset edits survive.
             match self.settings.save_changes(&self.saved) {
                 Ok(merged) => {
-                    self.settings = merged.clone();
-                    self.saved = merged;
+                    self.show(merged);
                     self.error = None;
                 }
                 Err(e) => self.error = Some(format!("Could not save settings: {e:#}")),
@@ -722,6 +738,58 @@ mod tests {
         }
         assert!(binding(Modifiers::NONE, Key::A).is_none(), "bare letters are rejected");
         assert!(binding(Modifiers::NONE, Key::F9).is_some(), "bare F-keys are allowed");
+    }
+
+    #[test]
+    fn undo_never_brings_an_old_token_to_the_new_url_of_another_window() {
+        let mut settings = Settings::default();
+        settings.upload.headers = vec!["Authorization: old".into()];
+        let mut app = SettingsApp {
+            headers_text: settings.upload.headers.join("\n"),
+            upload_fields: 0,
+            saved: settings.clone(),
+            settings: settings.clone(),
+            modified: None,
+            tab: Tab::Cloud,
+            recording: None,
+            shortcut_error: None,
+            login: StartAtLogin { on: None, left: false },
+            error: None,
+            icon: None,
+        };
+        let ctx = egui::Context::default();
+        theme::setup(&ctx);
+        let mut time = 0.0;
+        let mut send = |app: &mut SettingsApp, event| {
+            time += 2.0; // so that the text fields remember every state
+            let input = egui::RawInput { time: Some(time), events: vec![event], ..Default::default() };
+            ctx.run_ui(input, |ui| app.upload(ui)).textures_delta.clear();
+        };
+        let press = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        let undo = press(Key::Z, Modifiers::COMMAND);
+
+        for _ in 0..4 {
+            send(&mut app, press(Key::Tab, Modifiers::NONE)); // to the last field, the headers
+        }
+        send(&mut app, egui::Event::Text("er".into()));
+        assert_eq!(app.settings.upload.headers, ["Authorization: older"]);
+        send(&mut app, undo.clone());
+        assert_eq!(app.settings.upload.headers, ["Authorization: old"], "undo works in this field");
+
+        settings.upload.url = "https://new.example/upload".into();
+        settings.upload.headers = vec!["Authorization: new".into()];
+        app.show(settings.clone());
+        send(&mut app, undo.clone());
+        assert_eq!(app.settings.upload, settings.upload, "undo with the cursor still in the field");
+        for _ in 0..4 {
+            send(&mut app, press(Key::Tab, Modifiers::NONE));
+        }
+        send(&mut app, egui::Event::Text("er".into()));
+        assert_eq!(app.settings.upload.headers, ["Authorization: newer"]);
+        for _ in 0..3 {
+            send(&mut app, undo.clone());
+        }
+        assert_eq!(app.settings.upload, settings.upload, "undo after coming back to the field");
     }
 
     #[test]
