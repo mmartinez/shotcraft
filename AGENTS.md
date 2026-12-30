@@ -88,6 +88,18 @@ On Linux a headless X server works: start `Xvfb :77 -screen 0 1920x1080x24` and 
 `SHOTCRAFT_HOME` replaces the settings and data folders on every OS, so tests and scratch runs never touch a real user's captures.
 Give egui at least 50 ms between synthetic input events or it misses keys.
 
+A pull request that changes what users see needs pictures: before and after, in the light and dark theme, and of every state it adds.
+Publish them as a pull request artifact named `ui-pictures`, from the pull request's branch; do not commit them to the repository.
+
+```sh
+gh extension install github/gh-pr-artifact  # once
+gh pr-artifact publish "$(gh pr view --json url --jq .url)" --name ui-pictures --body-file pictures.md --attach before.png --attach after.png
+```
+
+`pictures.md` shows each picture, as in `![Settings before](before.png)`, and says what to look at.
+When a later commit changes the look, publish again under the same name, which updates the artifact.
+Anyone can see the pictures, so take them with a scratch `SHOTCRAFT_HOME` and nothing private on the screen.
+
 ## Agents and the command registry
 
 `shotcraft mcp` (`apps/shotcraft/src/mcp.rs`) serves AI agents over the Model Context Protocol (rmcp, stdio).
