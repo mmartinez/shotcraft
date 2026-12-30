@@ -414,12 +414,15 @@ mod tests {
         assert!(merged.upload.headers.is_empty());
     }
 
-    /// See `Hotkeys::default`: any other shortcut does nothing in a terminal with Secure Keyboard Entry.
-    #[cfg(target_os = "macos")]
+    /// People know these by heart, so they must not change by accident. `Hotkeys::default` says why the Mac differs.
     #[test]
-    fn default_shortcuts_have_control_or_command() {
-        for (cmd, key) in Hotkeys::default().entries() {
-            assert!(key.is_empty() || key.contains("Control") || key.contains("Super"), "{cmd}: {key}");
+    fn default_shortcuts_fit_the_system() {
+        let keys = Hotkeys::default();
+        let mac = cfg!(target_os = "macos");
+        let expected = if mac { ["Control+Alt+Digit4", "Control+Alt+Digit5"] } else { ["Alt+Shift+Digit4", "Alt+Shift+Digit5"] };
+        assert_eq!([keys.capture_area.as_str(), keys.all_in_one.as_str()], expected);
+        for (cmd, key) in keys.entries() {
+            assert!(!mac || key.is_empty() || key.contains("Control") || key.contains("Super"), "{cmd}: {key}");
         }
     }
 
