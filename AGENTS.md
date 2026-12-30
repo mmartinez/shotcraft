@@ -94,13 +94,13 @@ Without write access to the repository, for example from a fork, put them into t
 
 ```sh
 gh extension install github/gh-pr-artifact  # once
-gh pr-artifact publish "$(gh pr view --json url --jq .url)" --name ui-pictures --body-file pictures.md --attach before.png --attach after.png
+gh pr-artifact publish "$(gh pr view --json url --jq .url)" --name ui-pictures --commit '' --body-file pictures.md --attach before.png --attach after.png
 ```
 
 `pictures.md` shows each picture, as in `![Settings before](before.png)`, and says what to look at.
 Repeat `--attach` for every picture it shows.
-The artifact belongs to the commit that was newest when you published it, so after another push it is no longer listed by default.
-Run the command again then, with new pictures if the look changed.
+`--commit ''` keeps the artifact listed after later pushes; without it, it belongs to one commit and drops off the list with the next one.
+If a later push changes the look, run the same command with new pictures.
 Anyone can see the pictures, so take them with a scratch `SHOTCRAFT_HOME` and nothing private on the screen.
 
 ## Agents and the command registry
