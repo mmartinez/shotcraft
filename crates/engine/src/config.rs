@@ -131,16 +131,20 @@ pub struct Hotkeys {
 
 impl Default for Hotkeys {
     fn default() -> Self {
+        // While an app protects what is typed, such as a terminal with Secure Keyboard Entry, macOS holds back
+        // shortcuts that have neither Control nor Command.
+        let mods = if cfg!(target_os = "macos") { "Control+Alt" } else { "Alt+Shift" };
+        let key = |key: &str| format!("{mods}+{key}");
         Self {
-            all_in_one: "Alt+Shift+Digit5".into(),
-            capture_area: "Alt+Shift+Digit4".into(),
-            capture_previous_area: "Alt+Shift+Digit8".into(),
-            capture_fullscreen: "Alt+Shift+Digit3".into(),
-            capture_window: "Alt+Shift+Digit6".into(),
-            scrolling_capture: "Alt+Shift+Digit7".into(),
+            all_in_one: key("Digit5"),
+            capture_area: key("Digit4"),
+            capture_previous_area: key("Digit8"),
+            capture_fullscreen: key("Digit3"),
+            capture_window: key("Digit6"),
+            scrolling_capture: key("Digit7"),
             self_timer: String::new(),
-            capture_text: "Alt+Shift+Digit2".into(),
-            open_history: "Alt+Shift+KeyH".into(),
+            capture_text: key("Digit2"),
+            open_history: key("KeyH"),
             restore_recently_closed: String::new(),
         }
     }
@@ -408,6 +412,15 @@ mod tests {
         let merged = merge_changes(disk, &base, &edited).unwrap();
         assert_eq!(merged.upload.url, "https://b.example/upload");
         assert!(merged.upload.headers.is_empty());
+    }
+
+    /// See `Hotkeys::default`: any other shortcut does nothing in a terminal with Secure Keyboard Entry.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn default_shortcuts_have_control_or_command() {
+        for (cmd, key) in Hotkeys::default().entries() {
+            assert!(key.is_empty() || key.contains("Control") || key.contains("Super"), "{cmd}: {key}");
+        }
     }
 
     #[cfg(unix)]
