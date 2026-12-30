@@ -100,7 +100,7 @@ gh pr-artifact publish "$(gh pr view --json url --jq .url)" --name ui-pictures -
 `pictures.md` shows each picture, as in `![Settings before](before.png)`, and says what to look at.
 Repeat `--attach` for every picture it shows.
 `--commit ''` keeps the artifact listed after later pushes; without it, it belongs to one commit and drops off the list with the next one.
-If a later push changes the look, run the same command with new pictures.
+If a later push changes the look, whoever published the pictures runs the same command with new ones.
 Anyone can see the pictures, so take them with a scratch `SHOTCRAFT_HOME` and nothing private on the screen.
 
 ## Agents and the command registry
