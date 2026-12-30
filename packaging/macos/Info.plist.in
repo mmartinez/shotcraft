@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- Template: packaging/macos/package.sh substitutes @VERSION@ (such as 0.1.0-beta.2) and @NUMERIC_VERSION@
-     (such as 0.1.102, see packaging/env.sh). Apple allows only three numbers in the version keys, so Finder
-     cannot show the beta label; ShotCraft's settings do. -->
+     (such as 0.1.102, see packaging/env.sh). Apple allows only three numbers in the version keys, so the full
+     version is in the copyright line, which Finder shows in the same Info window. -->
 <plist version="1.0">
 <dict>
   <key>CFBundleDevelopmentRegion</key>
@@ -37,6 +37,6 @@
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSHumanReadableCopyright</key>
-  <string>Copyright the ShotCraft contributors. MIT OR Apache-2.0.</string>
+  <string>ShotCraft @VERSION@. Copyright the ShotCraft contributors. MIT OR Apache-2.0.</string>
 </dict>
 </plist>
