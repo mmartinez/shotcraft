@@ -447,12 +447,11 @@ fn nav_item(ui: &mut Ui, glyph: &str, label: &str, selected: bool) -> Response {
 impl SettingsApp {
     /// Shows what has been saved, here or by `mac_keys::poll`, the tray daemon or another window.
     fn show(&mut self, settings: Settings) {
-        if settings.upload != self.settings.upload {
-            // An old token must never be saved with a new URL.
+        let (new, old) = (&settings.upload, &self.settings.upload);
+        if new.url != old.url || new.headers != old.headers {
+            // A token belongs to its URL. Half a header and undo could bring the old one to a new URL.
+            self.headers_text = new.headers.join("\n");
             self.upload_fields += 1;
-        }
-        if settings.upload.headers != self.settings.upload.headers {
-            self.headers_text = settings.upload.headers.join("\n");
         }
         self.saved = settings.clone();
         self.settings = settings;
@@ -779,10 +778,14 @@ mod tests {
         send(&mut app, undo.clone());
         assert_eq!(app.settings.upload.headers, ["Authorization: old"], "undo works in this field");
 
-        send(&mut app, egui::Event::Text("\nX-Hal".into()));
+        send(&mut app, egui::Event::Text("\nX-To".into()));
         settings.upload.file_field = "photo".into();
         app.show(settings.clone());
-        assert_eq!(app.headers_text, "Authorization: old\nX-Hal", "half a header stays while its token does");
+        send(&mut app, egui::Event::Text("ken".into()));
+        assert_eq!(app.headers_text, "Authorization: old\nX-Token", "another field changes nothing here");
+        settings.upload.url = "https://other.example/upload".into();
+        app.show(settings.clone());
+        assert_eq!(app.headers_text, "Authorization: old", "half a header is not for the new URL");
 
         settings.upload.url = "https://new.example/upload".into();
         settings.upload.headers = vec!["Authorization: new".into()];
