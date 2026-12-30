@@ -58,6 +58,9 @@ pub fn run() -> anyhow::Result<()> {
     let (app_try_it, app_replaced) = (try_it.clone(), replaced.clone());
     theme::run("shotcraft-welcome", builder, move |ctx| {
         let allowed = Arc::new(AtomicBool::new(capture::screen_access()));
+        if !allowed.load(Ordering::Relaxed) {
+            capture::request_screen_access();
+        }
         watch(ctx.clone(), allowed.clone(), app_replaced);
         Welcome {
             settings: Settings::load(),
