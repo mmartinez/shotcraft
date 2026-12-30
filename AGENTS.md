@@ -90,6 +90,7 @@ Give egui at least 50 ms between synthetic input events or it misses keys.
 
 A pull request that changes what users see needs pictures: before and after, in the light and dark theme, and of every state it adds.
 Publish them as a pull request artifact named `ui-pictures`, from the pull request's branch; do not commit them to the repository.
+Without write access to the repository, for example from a fork, put them into the pull request's description instead.
 
 ```sh
 gh extension install github/gh-pr-artifact  # once
@@ -97,7 +98,15 @@ gh pr-artifact publish "$(gh pr view --json url --jq .url)" --name ui-pictures -
 ```
 
 `pictures.md` shows each picture, as in `![Settings before](before.png)`, and says what to look at.
-When a later commit changes the look, publish again under the same name, which updates the artifact.
+Repeat `--attach` for every picture it shows.
+
+An artifact belongs to one commit, so after another push it is no longer listed by default.
+If the push changed the look, publish again under the same name; otherwise move the artifact to the new commit:
+
+```sh
+gh pr-artifact edit "$(gh pr view --json url --jq .url)" ui-pictures --commit "$(git rev-parse HEAD)"
+```
+
 Anyone can see the pictures, so take them with a scratch `SHOTCRAFT_HOME` and nothing private on the screen.
 
 ## Agents and the command registry
