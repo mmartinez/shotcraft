@@ -53,9 +53,6 @@ struct SettingsApp {
     settings: Settings,
     saved: Settings,
     modified: Option<SystemTime>,
-    /// What `current_window` says as long as no newer window opens: this process, or what was in there before if it
-    /// could not be written.
-    owner: Option<String>,
     tab: Tab,
     recording: Option<usize>,
     /// Why the last key combination was rejected while recording a shortcut.
@@ -73,14 +70,19 @@ fn current_window() -> PathBuf {
     run_dir().join("settings")
 }
 
+/// Whether a newer Settings window is open. This one then closes and saves nothing more.
+fn replaced() -> bool {
+    // On a full disk, a window that could not write itself in leaves the file empty. It never opened.
+    std::fs::read_to_string(current_window()).is_ok_and(|id| !id.is_empty() && id != std::process::id().to_string())
+}
+
 pub fn run(tab: Option<String>) -> anyhow::Result<()> {
     let tab = tab.and_then(|t| TABS.iter().find(|x| x.1 == t.to_ascii_lowercase()).map(|x| x.0)).unwrap_or(Tab::General);
     // The Shortcuts page has one more group on macOS.
     let height = if cfg!(target_os = "macos") { 632.0 } else { 560.0 };
     let builder = egui::ViewportBuilder::default().with_title("ShotCraft Settings").with_inner_size(vec2(780.0, height)).with_resizable(false);
-    let me = std::process::id().to_string();
-    let claimed = std::fs::create_dir_all(run_dir()).and_then(|()| std::fs::write(current_window(), &me));
-    let owner = if claimed.is_ok() { Some(me) } else { std::fs::read_to_string(current_window()).ok() };
+    let claimed = std::fs::create_dir_all(run_dir()).and_then(|()| std::fs::write(current_window(), std::process::id().to_string()));
+    claimed.map_err(|e| anyhow::anyhow!("Settings could not open: {e}: {}", current_window().display()))?;
     let modified = Settings::modified();
     let settings = Settings::load();
     let login = StartAtLogin::ask();
@@ -89,7 +91,6 @@ pub fn run(tab: Option<String>) -> anyhow::Result<()> {
         saved: settings.clone(),
         settings,
         modified,
-        owner,
         tab,
         recording: None,
         shortcut_error: None,
@@ -456,21 +457,24 @@ fn nav_item(ui: &mut Ui, glyph: &str, label: &str, selected: bool) -> Response {
 }
 
 impl SettingsApp {
-    /// Whether a newer Settings window is open. This one then closes and saves nothing more.
-    fn replaced(&self) -> bool {
-        std::fs::read_to_string(current_window()).is_ok_and(|id| Some(id) != self.owner)
-    }
-
-    /// `mac_keys::poll` changes the shortcuts, here or in the tray daemon. Nothing else that this window shows is
-    /// changed elsewhere while it is open.
-    fn follow_shortcuts(&mut self, modified: Option<SystemTime>, load: impl FnOnce() -> Settings) {
-        // Without a time, the file cannot be read right now. A shortcut that could not be saved here still waits.
-        if modified.is_none() || modified == self.modified || self.settings.hotkeys != self.saved.hotkeys {
+    /// Takes over what others have saved since the last look at the file, such as shortcuts (`mac_keys::poll`) or the
+    /// export format (the editor). A change that could not be saved here waits, unless someone else has changed the
+    /// same setting since.
+    fn follow(&mut self, modified: Option<SystemTime>, load: impl FnOnce() -> Settings) {
+        // Without a time, the file cannot be read right now.
+        if modified.is_none() || modified == self.modified {
             return;
         }
+        // Only this window changes the upload settings, and their text fields could not follow.
+        let disk = Settings { upload: self.saved.upload.clone(), ..load() };
+        // Fails only while a folder waits whose name is not text. That one cannot be saved, either.
+        let Ok(settings) = config::merge_changes(self.settings.clone(), &self.saved, &disk) else { return };
         self.modified = modified;
-        self.saved.hotkeys = load().hotkeys;
-        self.settings.hotkeys = self.saved.hotkeys.clone();
+        self.settings = settings;
+        self.saved = disk;
+        if self.settings == self.saved {
+            self.error = None;
+        }
     }
 
     fn general(&mut self, ui: &mut Ui) {
@@ -514,11 +518,13 @@ impl SettingsApp {
                     Key::Escape => self.recording = None,
                     Key::Backspace => {
                         *self.settings.hotkeys.entries_mut()[row].2 = String::new();
+                        mac_keys::forget();
                         self.recording = None;
                     }
                     _ => {
                         if let Some(b) = binding(mods, key) {
                             *self.settings.hotkeys.entries_mut()[row].2 = b;
+                            mac_keys::forget();
                             self.recording = None;
                             self.shortcut_error = None;
                         } else {
@@ -549,6 +555,7 @@ impl SettingsApp {
                         ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
                     } else if ui.add_sized([24.0, 24.0], egui::Button::new(icon::X).frame(false)).on_hover_text("Remove shortcut").clicked() {
                         key.clear();
+                        mac_keys::forget();
                     }
                     let response = if recording == Some(row) {
                         ui.add(
@@ -682,14 +689,14 @@ impl eframe::App for SettingsApp {
     /// Runs before every `ui`, and without it while the window is covered or minimized.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         ctx.request_repaint_after(Duration::from_secs(1)); // to follow what happens outside the window
-        if self.replaced() {
+        if replaced() {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
     }
 
     fn ui(&mut self, root: &mut Ui, _frame: &mut eframe::Frame) {
         mac_keys::poll();
-        self.follow_shortcuts(Settings::modified(), Settings::load);
+        self.follow(Settings::modified(), Settings::load);
         self.login.poll(root.ctx());
         let sidebar = Frame::side_top_panel(root.style()).inner_margin(Margin::symmetric(10, 14));
         egui::Panel::left("tabs").exact_size(188.0).resizable(false).frame(sidebar).show(root, |ui| {
@@ -725,10 +732,7 @@ impl eframe::App for SettingsApp {
                 });
             });
         });
-        if self.settings != self.saved && !self.replaced() {
-            if self.settings.hotkeys != self.saved.hotkeys {
-                mac_keys::forget();
-            }
+        if self.settings != self.saved && !replaced() {
             // Only what changed here goes to disk, over the newest settings, so an editor's palette or preset edits survive.
             match self.settings.save_changes(&self.saved) {
                 Ok(merged) => {
@@ -757,40 +761,66 @@ mod tests {
         assert!(binding(Modifiers::NONE, Key::F9).is_some(), "bare F-keys are allowed");
     }
 
-    #[test]
-    fn new_shortcuts_show_and_what_could_not_be_saved_waits() {
-        let mut app = SettingsApp {
+    fn app() -> SettingsApp {
+        SettingsApp {
             settings: Settings::default(),
             saved: Settings::default(),
             modified: None,
-            owner: None,
-            tab: Tab::Shortcuts,
+            tab: Tab::General,
             recording: None,
             shortcut_error: None,
             login: StartAtLogin { on: None, left: false },
             error: None,
             headers_text: String::new(),
             icon: None,
-        };
-        let at = |seconds| Some(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds));
-        let area = |keys: &str| {
-            let mut settings = Settings::default();
-            settings.hotkeys.capture_area = keys.into();
-            settings
-        };
-        app.settings.timer_seconds = 7; // could not be saved
-        app.follow_shortcuts(at(1), || area("F14"));
-        assert_eq!((app.settings.hotkeys.capture_area.as_str(), app.settings.timer_seconds), ("F14", 7));
-        assert_eq!(app.saved.hotkeys, app.settings.hotkeys, "not a change to save");
-        app.follow_shortcuts(None, Settings::default);
-        assert_eq!(app.settings.hotkeys.capture_area, "F14", "the file cannot be read");
+        }
+    }
 
-        app.settings.hotkeys.capture_text = "F13".into(); // could not be saved either
-        app.follow_shortcuts(at(2), || area("F15"));
-        assert_eq!(app.settings.hotkeys.capture_text, "F13");
-        app.settings.hotkeys = app.saved.hotkeys.clone(); // taken back
-        app.follow_shortcuts(at(2), || area("F15"));
-        assert_eq!(app.settings.hotkeys.capture_area, "F15", "not missed meanwhile");
+    fn at(seconds: u64) -> Option<SystemTime> {
+        Some(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))
+    }
+
+    #[test]
+    fn what_could_not_be_saved_waits_but_gives_way_to_newer_settings() {
+        let mut app = app();
+        app.settings.timer_seconds = 7;
+        app.settings.hotkeys.capture_area = "F13".into();
+        app.settings.hotkeys.capture_text = "F14".into();
+        app.settings.upload.url = "https://waits.example".into();
+        app.error = Some("the disk is full".into());
+
+        let mut disk = Settings { export_format: ExportFormat::Jpeg, ..Default::default() }; // by the editor
+        disk.hotkeys.capture_area = "F15".into(); // by `mac_keys::poll`
+        disk.upload.url = "https://elsewhere.example".into();
+        app.follow(at(1), || disk.clone());
+        assert_eq!((app.settings.export_format, app.settings.hotkeys.capture_area.as_str()), (ExportFormat::Jpeg, "F15"));
+        assert_eq!((app.settings.timer_seconds, app.settings.hotkeys.capture_text.as_str()), (7, "F14"), "these still wait");
+        assert_eq!(app.settings.upload.url, "https://waits.example", "only this window changes the upload settings");
+        assert!(app.error.is_some());
+        app.follow(None, Settings::default);
+        assert_eq!(app.settings.export_format, ExportFormat::Jpeg, "the file cannot be read right now");
+
+        app.settings.upload.url.clear(); // taken back
+        disk.timer_seconds = 9;
+        disk.hotkeys.capture_text = "F16".into();
+        app.follow(at(2), || disk.clone());
+        assert_eq!((app.settings.timer_seconds, app.settings.hotkeys.capture_text.as_str()), (9, "F16"));
+        assert!(app.settings == app.saved && app.error.is_none(), "nothing waits any more");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_saved_waits_too() {
+        use std::os::unix::ffi::OsStrExt;
+        let mut app = app();
+        let dir = PathBuf::from(std::ffi::OsStr::from_bytes(b"/tmp/\xff"));
+        app.settings.save_dir.clone_from(&dir);
+        let disk = Settings { timer_seconds: 9, ..Default::default() };
+        app.follow(at(1), || disk.clone());
+        assert_eq!(app.settings.save_dir, dir);
+        app.settings.save_dir = "/tmp".into(); // another choice
+        app.follow(at(1), || disk.clone());
+        assert_eq!((app.settings.save_dir.as_path(), app.settings.timer_seconds), (std::path::Path::new("/tmp"), 9));
     }
 
     #[test]
