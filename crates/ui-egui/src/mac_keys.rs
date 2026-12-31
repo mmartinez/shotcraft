@@ -13,19 +13,20 @@ use shotcraft_engine::share;
 use crate::platform::{self, SystemShortcut};
 use crate::settings_view::{Rows, done};
 
-struct Key {
-    binding: &'static str,
-    /// What ShotCraft does with it: the same as macOS, except that 5 opens All-In-One.
+pub(crate) struct Key {
+    pub(crate) binding: &'static str,
+    /// What macOS and ShotCraft capture with it. For 5, ShotCraft opens All-In-One.
+    pub(crate) what: &'static str,
     cmd: &'static str,
     /// The number of macOS's own shortcut for it, and the key code of 3, 4 or 5.
     macos: i64,
     code: i64,
 }
 
-const KEYS: [Key; 3] = [
-    Key { binding: "Shift+Super+Digit3", cmd: "capture-fullscreen", macos: 28, code: 20 },
-    Key { binding: "Shift+Super+Digit4", cmd: "capture-area", macos: 30, code: 21 },
-    Key { binding: "Shift+Super+Digit5", cmd: "all-in-one", macos: 184, code: 23 },
+pub(crate) const KEYS: [Key; 3] = [
+    Key { binding: "Shift+Super+Digit3", what: "Whole screen", cmd: "capture-fullscreen", macos: 28, code: 20 },
+    Key { binding: "Shift+Super+Digit4", what: "Area", cmd: "capture-area", macos: 30, code: 21 },
+    Key { binding: "Shift+Super+Digit5", what: "All modes", cmd: "all-in-one", macos: 184, code: 23 },
 ];
 
 /// The numbers of the shortcuts under Screenshots in the macOS settings.
@@ -36,7 +37,8 @@ const MODIFIERS: i64 = 0x1e_0000;
 
 const TURN_OFF: &str = "In Keyboard Shortcuts, click Screenshots and turn off the ones with Shift+Cmd+3, 4 and 5.";
 const TURN_OFF_AND_WAIT: &str = "In Keyboard Shortcuts, click Screenshots and turn off the ones with Shift+Cmd+3, 4 and 5. ShotCraft then takes them over.";
-const TURN_OFF_OTHER: &str = "Another shortcut in Keyboard Shortcuts uses these keys, not one of those for screenshots. Turn it off or give it other keys.";
+pub(crate) const TURN_OFF_OTHER: &str =
+    "Another shortcut in Keyboard Shortcuts uses these keys, not one of those for screenshots. Turn it off or give it other keys.";
 
 /// A click on the button leaves this file, which stays until ShotCraft has the keys. All windows and the tray daemon
 /// look for it, because the window with the button may be closed by then.
@@ -51,9 +53,14 @@ pub(crate) fn wanted() -> bool {
     clicked.is_ok_and(|at| at.elapsed().is_ok_and(|age| age < Duration::from_hours(24)))
 }
 
-fn want() -> std::io::Result<()> {
-    std::fs::create_dir_all(run_dir())?;
-    std::fs::write(wanted_file(), "")
+/// The user wants the keys. `poll` takes them over once macOS has let go of them; whether that is under way.
+pub(crate) fn want(ctx: &egui::Context) -> bool {
+    ctx.request_repaint();
+    let saved = std::fs::create_dir_all(run_dir()).and_then(|()| std::fs::write(wanted_file(), ""));
+    if let Err(e) = &saved {
+        share::warn("Could not save the shortcuts", &e.to_string());
+    }
+    saved.is_ok()
 }
 
 /// The user has changed a shortcut meanwhile, so ShotCraft must not replace any.
@@ -80,6 +87,35 @@ fn same(a: &str, b: &str) -> bool {
     matches!((HotKey::from_str(a), HotKey::from_str(b)), (Ok(a), Ok(b)) if a == b)
 }
 
+/// macOS answers keys that ShotCraft uses or waits for.
+pub(crate) struct Blocked {
+    /// These keys, and whether macOS still answers them.
+    pub(crate) keys: Vec<(&'static Key, bool)>,
+    /// ShotCraft takes the keys over once they are free. If not, it uses them already.
+    pub(crate) waiting: bool,
+    /// None of the shortcuts in the way is one of those for screenshots.
+    pub(crate) elsewhere: bool,
+}
+
+pub(crate) fn blocked(hotkeys: &Hotkeys) -> Option<Blocked> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let (set, taken) = (hotkeys.entries(), taken(&platform::changed_system_shortcuts()));
+    let by = |key: &Key| taken.iter().find(|(other, _)| other.macos == key.macos).map(|(_, by)| *by);
+    let waiting = !taken.is_empty() && wanted();
+    let keys: Vec<_> = KEYS.iter().filter(|key| waiting || set.iter().any(|(_, keys)| same(keys, key.binding))).collect();
+    let elsewhere = keys.iter().filter_map(|key| by(key)).all(|by| !SCREENSHOTS.contains(&by));
+    let keys: Vec<_> = keys.into_iter().map(|key| (key, by(key).is_some())).collect();
+    keys.iter().any(|(_, on)| *on).then_some(Blocked { keys, waiting, elsewhere })
+}
+
+/// Whether the three commands have the keys they come with, so that the user may not have chosen any.
+pub(crate) fn undecided(hotkeys: &Hotkeys) -> bool {
+    let keys = |hotkeys: &Hotkeys| [&hotkeys.capture_fullscreen, &hotkeys.capture_area, &hotkeys.all_in_one].map(String::clone);
+    cfg!(target_os = "macos") && keys(hotkeys) == keys(&Hotkeys::default())
+}
+
 fn in_use(hotkeys: &Hotkeys) -> bool {
     let set = hotkeys.entries();
     KEYS.iter().all(|key| set.iter().any(|(cmd, keys)| *cmd == key.cmd && same(keys, key.binding)))
@@ -96,7 +132,7 @@ fn take_over(hotkeys: &mut Hotkeys) {
     }
 }
 
-fn open_settings() {
+pub(crate) fn open_settings() {
     if !platform::open_keyboard_shortcuts_settings() {
         share::warn("Could not open the keyboard settings", "Open System Settings yourself, then Keyboard and Keyboard Shortcuts.");
     }
@@ -116,16 +152,12 @@ pub fn poll() {
     }
 }
 
-/// The offer to use the keys, for the welcome window and Settings. Returns what the user has to do while macOS is
-/// in the way.
+/// The offer to use the keys, for Settings. Returns what the user has to do while macOS is in the way.
 pub(crate) fn row(rows: &mut Rows<'_>, hotkeys: &Hotkeys) -> Option<&'static str> {
-    let taken = taken(&platform::changed_system_shortcuts());
-    let clash = hotkeys.entries().iter().any(|(_, keys)| taken.iter().any(|(key, _)| same(keys, key.binding)));
-    let waiting = !taken.is_empty() && wanted();
-    let blocked = clash || waiting;
-    let help = if blocked { "macOS still uses them" } else { "The keys you know from the Mac" };
+    let blocked = blocked(hotkeys);
+    let help = if blocked.is_some() { "macOS still uses them" } else { "The keys you know from the Mac" };
     rows.row("Shift+Cmd+3, 4 and 5", Some(help), |ui| {
-        if blocked {
+        if blocked.is_some() {
             // The other button can take this place during a click. With an id of its own, it does not get that click.
             ui.skip_ahead_auto_ids(1);
             if ui.button("Open Keyboard Settings").clicked() {
@@ -133,17 +165,11 @@ pub(crate) fn row(rows: &mut Rows<'_>, hotkeys: &Hotkeys) -> Option<&'static str
             }
         } else if in_use(hotkeys) {
             done(ui, "In use");
-        } else if ui.button("Use These Keys").clicked() {
-            ui.ctx().request_repaint();
-            if let Err(e) = want() {
-                share::warn("Could not save the shortcuts", &e.to_string());
-            } else if !taken.is_empty() {
-                open_settings();
-            }
+        } else if ui.button("Use These Keys").clicked() && want(ui.ctx()) && !taken(&platform::changed_system_shortcuts()).is_empty() {
+            open_settings();
         }
     });
-    let elsewhere = taken.iter().all(|(_, by)| !SCREENSHOTS.contains(by));
-    blocked.then_some(match (elsewhere, waiting) {
+    blocked.map(|blocked| match (blocked.elsewhere, blocked.waiting) {
         (true, _) => TURN_OFF_OTHER,
         (false, true) => TURN_OFF_AND_WAIT,
         (false, false) => TURN_OFF,

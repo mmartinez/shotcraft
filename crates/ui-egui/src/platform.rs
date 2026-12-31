@@ -17,6 +17,19 @@ pub fn raise_all_windows() {
 #[cfg(not(target_os = "macos"))]
 pub fn raise_all_windows() {}
 
+/// Whether this process is the active app (macOS).
+#[cfg(target_os = "macos")]
+pub fn is_active() -> bool {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+    MainThreadMarker::new().is_some_and(|mtm| NSApplication::sharedApplication(mtm).isActive())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn is_active() -> bool {
+    false
+}
+
 /// Bring a new window in front of the other apps' (macOS). The tray daemon and the other modes start every
 /// window, not the user, so macOS leaves it behind the app in use, where a full-screen window hides it.
 #[cfg(target_os = "macos")]
@@ -132,16 +145,18 @@ pub mod stand_in {
 
     use super::SystemShortcut;
 
+    /// The shortcuts with Shift+Cmd+3, 4 and 5.
+    pub const ALL: [i64; 3] = [28, 30, 184];
+
     thread_local! {
-        /// Whether the user has turned off the shortcuts with Shift+Cmd+3, 4 and 5.
-        pub static TURNED_OFF: Cell<bool> = const { Cell::new(false) };
+        /// The shortcuts the user has turned off.
+        pub static TURNED_OFF: Cell<&'static [i64]> = const { Cell::new(&[]) };
         /// How often the list of shortcuts was opened.
         pub static OPENED: Cell<u32> = const { Cell::new(0) };
     }
 
     pub fn changed_system_shortcuts() -> Vec<SystemShortcut> {
-        let off: &[i64] = if TURNED_OFF.get() { &[28, 30, 184] } else { &[] };
-        off.iter().map(|&id| SystemShortcut { id, enabled: false, keys: None }).collect()
+        TURNED_OFF.get().iter().map(|&id| SystemShortcut { id, enabled: false, keys: None }).collect()
     }
 
     pub fn open_keyboard_shortcuts_settings() -> bool {

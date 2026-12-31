@@ -17,7 +17,7 @@ use winit::window::WindowId;
 
 use shotcraft_engine::config::{Settings, State, run_dir};
 use shotcraft_engine::{autostart, capture, share};
-use shotcraft_ui_egui::{mac_keys, theme, welcome};
+use shotcraft_ui_egui::{mac_keys, platform, theme, welcome};
 
 enum UserEvent {
     Hotkey(GlobalHotKeyEvent),
@@ -31,6 +31,8 @@ struct Daemon {
     hotkey_cmds: HashMap<u32, &'static str>,
     settings_mtime: Option<SystemTime>,
     next_check: Instant,
+    /// Whether this was the active app at the last look (macOS).
+    active: bool,
     _lock: File,
 }
 
@@ -59,8 +61,8 @@ pub fn run() -> anyhow::Result<()> {
     std::fs::create_dir_all(run_dir())?;
     let lock = File::options().create(true).truncate(false).write(true).open(run_dir().join("daemon.lock"))?;
     if lock.try_lock().is_err() {
-        share::notify("ShotCraft is already running", "Use the tray icon or your shortcuts.");
-        return Ok(());
+        // The user has opened ShotCraft again, perhaps because nothing shows that it is running.
+        return welcome::run();
     }
     #[allow(unused_mut)]
     let mut builder = EventLoop::<UserEvent>::with_user_event();
@@ -85,6 +87,7 @@ pub fn run() -> anyhow::Result<()> {
         hotkey_cmds: HashMap::new(),
         settings_mtime: None,
         next_check: Instant::now(),
+        active: true,
         _lock: lock,
     };
     event_loop.run_app(&mut daemon)?;
@@ -133,7 +136,7 @@ impl Daemon {
         if let Err(e) = autostart::refresh() {
             eprintln!("could not update the login item: {e}");
         }
-        if !State::load().welcomed || !capture::screen_access() {
+        if !State::load().welcomed || !capture::screen_access() || welcome::was_open() {
             share::spawn(["welcome"]);
         }
     }
@@ -210,6 +213,12 @@ impl ApplicationHandler<UserEvent> for Daemon {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // macOS starts no second ShotCraft when the user opens it again, but makes this one the active app. Nothing
+        // else does: it has no windows, and a click on the icon in the menu bar leaves the other app active.
+        let was_active = std::mem::replace(&mut self.active, platform::is_active());
+        if self.active && !was_active {
+            share::spawn(["welcome"]);
+        }
         if Instant::now() >= self.next_check {
             mac_keys::poll();
             self.reload_if_changed();

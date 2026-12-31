@@ -10,9 +10,11 @@ pub mod mac_keys;
 pub mod notify;
 pub mod overlay;
 pub mod pin;
-mod platform;
+pub mod platform;
 pub mod quick;
 pub mod scrolling;
 pub mod settings_view;
+#[cfg(test)]
+mod test_window;
 pub mod theme;
 pub mod welcome;
