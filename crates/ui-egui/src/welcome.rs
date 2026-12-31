@@ -190,14 +190,14 @@ fn printed(part: &str) -> (Option<&'static str>, &str) {
 }
 
 /// Keys drawn like those of the keyboard. Small ones have a symbol or a name, large ones both.
-struct Keys {
+struct KeyCaps {
     height: f32,
     /// Symbol, name and width.
     keys: Vec<(Option<&'static str>, Arc<Galley>, f32)>,
     text: Color32,
 }
 
-impl Keys {
+impl KeyCaps {
     fn new(ui: &Ui, height: f32, binding: &str) -> Self {
         let text = if ui.visuals().dark_mode { Color32::from_gray(235) } else { Color32::from_gray(45) };
         let keys = binding.split('+').map(|part| {
@@ -266,15 +266,14 @@ fn choice(ui: &mut Ui, size: Vec2, bindings: [&str; 3], name: &str, effect: &str
     // The keys that go with 3, 4 and 5 are the same for all three.
     let (with, _) = bindings[0].rsplit_once('+').unwrap_or_default();
     for (i, keys) in std::iter::once(with).chain(bindings.map(|binding| binding.rsplit_once('+').map_or(binding, |(_, key)| key))).enumerate() {
-        x = Keys::new(ui, 27.0, keys).paint(ui, pos2(x, inner.top() + 13.5)) + if i == 0 { 9.0 } else { 4.0 };
+        x = KeyCaps::new(ui, 27.0, keys).paint(ui, pos2(x, inner.top() + 13.5)) + if i == 0 { 9.0 } else { 4.0 };
     }
-    let name = painter.layout_no_wrap(name.to_owned(), medium(14.0), visuals.strong_text_color());
-    let mut at = inner.left_top() + vec2(0.0, 43.0);
-    let below = at.y + name.size().y + 4.0;
-    painter.galley(at, name, visuals.strong_text_color());
-    at.y = below;
-    painter.galley(at, painter.layout(effect.to_owned(), FontId::proportional(12.5), visuals.text_color(), inner.width()), visuals.text_color());
-    let weak = visuals.weak_text_color();
+    let (strong, text, weak) = (visuals.strong_text_color(), visuals.text_color(), visuals.weak_text_color());
+    let name = painter.layout_no_wrap(name.to_owned(), medium(14.0), strong);
+    let effect = painter.layout(effect.to_owned(), FontId::proportional(12.5), text, inner.width());
+    let at = inner.left_top() + vec2(0.0, 43.0);
+    painter.galley(at + vec2(0.0, name.size().y + 4.0), effect, text);
+    painter.galley(at, name, strong);
     let glyph = painter.text(inner.left_bottom() + vec2(0.0, 2.0), Align2::LEFT_BOTTOM, glyph, FontId::proportional(14.0), weak);
     painter.text(pos2(glyph.right() + 5.0, glyph.center().y), Align2::LEFT_CENTER, effort, FontId::proportional(12.0), weak);
     response.clicked()
@@ -285,7 +284,7 @@ fn key_state(ui: &mut Ui, binding: &str, what: &str, on: bool) {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
     let (glyph, color, state) = if on { (icon::CIRCLE, ui.visuals().weak_text_color(), "Still on") } else { (icon::CHECK_CIRCLE, theme::ACCENT, "Off") };
     response.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{what}: {state}")));
-    let end = Keys::new(ui, 24.0, binding).paint(ui, rect.left_center());
+    let end = KeyCaps::new(ui, 24.0, binding).paint(ui, rect.left_center());
     let (painter, font, text) = (ui.painter(), FontId::proportional(14.0), ui.visuals().text_color());
     painter.text(pos2(end + 12.0, rect.center().y), Align2::LEFT_CENTER, what, font.clone(), text);
     let glyph = painter.text(rect.right_center(), Align2::RIGHT_CENTER, glyph, FontId::proportional(18.0), color);
@@ -303,9 +302,9 @@ fn shortcut(ui: &mut Ui, binding: &str) {
                 ui.label("Capture Area has no shortcut");
                 ui.add_space(HEIGHT / 2.0);
             } else {
-                let mut keys = Keys::new(ui, HEIGHT, binding);
+                let mut keys = KeyCaps::new(ui, HEIGHT, binding);
                 if keys.width() > ui.available_width() {
-                    keys = Keys::new(ui, HEIGHT * ui.available_width() / keys.width(), binding);
+                    keys = KeyCaps::new(ui, HEIGHT * ui.available_width() / keys.width(), binding);
                 }
                 let (rect, response) = ui.allocate_exact_size(vec2(keys.width(), HEIGHT), Sense::hover());
                 let name = || binding.split('+').map(key_label).collect::<Vec<_>>().join(" ");
@@ -432,11 +431,16 @@ impl Welcome {
                 if ui.add(primary("Open System Settings")).clicked() {
                     mac_keys::open_settings();
                 }
-                if blocked.waiting && ui.button("Use Separate Keys").clicked() {
-                    self.keep_separate_keys();
-                }
-                if !blocked.waiting && ui.button("Done").clicked() {
-                    ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+                if blocked.waiting {
+                    if ui.button("Use Separate Keys").clicked() {
+                        self.keep_separate_keys();
+                    }
+                } else {
+                    // Not the id of the other button, which could take this place during a click.
+                    ui.skip_ahead_auto_ids(1);
+                    if ui.button("Done").clicked() {
+                        ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+                    }
                 }
             },
         );
@@ -456,8 +460,11 @@ impl Welcome {
                 }
             },
             |ui| {
-                self.try_it.set(ui.add(primary("Take a Screenshot")).clicked());
-                if ui.button("Done").clicked() || self.try_it.get() {
+                let take = ui.add(primary("Take a Screenshot")).clicked();
+                if take {
+                    self.try_it.set(true);
+                }
+                if ui.button("Done").clicked() || take {
                     ui.ctx().send_viewport_cmd(ViewportCommand::Close);
                 }
             },
@@ -634,5 +641,8 @@ mod tests {
         save(|s| s.hotkeys.capture_area.clear());
         window.app = opened();
         assert!(window.shows("Capture Area has no shortcut"));
+        window.click("Take a Screenshot");
+        window.frame(&[]);
+        assert!(window.app.try_it.get(), "another frame before the window closes must not call it off");
     }
 }
