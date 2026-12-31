@@ -60,8 +60,9 @@ struct SettingsApp {
     /// The last save failure; cleared by the next successful save.
     error: Option<String>,
     headers_text: String,
-    /// Names the text fields of the upload page. A new number gives new fields, which cannot undo to an older text.
-    upload_fields: u32,
+    /// Numbers for the text fields of the upload page: URL and headers, file field, link in response. A new number
+    /// makes a new field, which cannot undo to its old text.
+    upload_fields: [u32; 3],
     icon: Option<TextureHandle>,
 }
 
@@ -75,7 +76,7 @@ pub fn run(tab: Option<String>) -> anyhow::Result<()> {
     let login = StartAtLogin::ask();
     theme::run("shotcraft-settings", builder, move |ctx| SettingsApp {
         headers_text: settings.upload.headers.join("\n"),
-        upload_fields: 0,
+        upload_fields: [0; 3],
         saved: settings.clone(),
         settings,
         modified,
@@ -445,15 +446,33 @@ fn nav_item(ui: &mut Ui, glyph: &str, label: &str, selected: bool) -> Response {
 }
 
 impl SettingsApp {
-    /// Shows what has been saved, here or by `mac_keys::poll`, the tray daemon or another window.
+    /// Takes over what `mac_keys::poll`, the tray daemon or another window has saved since the last look at the file.
+    /// A change that could not be saved here still waits, unless someone else has changed the same setting since.
+    fn follow(&mut self, modified: Option<SystemTime>, load: impl FnOnce() -> Settings) {
+        if modified == self.modified {
+            return;
+        }
+        self.modified = modified;
+        let disk = load();
+        let settings = config::merge_changes(self.settings.clone(), &self.saved, &disk).unwrap_or_else(|_| disk.clone());
+        self.show(settings);
+        self.saved = disk;
+        if self.settings == self.saved {
+            self.error = None;
+        }
+    }
+
     fn show(&mut self, settings: Settings) {
         let (new, old) = (&settings.upload, &self.settings.upload);
-        if new.url != old.url || new.headers != old.headers {
-            // A token belongs to its URL. Half a header and undo could bring the old one to a new URL.
+        // A token belongs to its URL: neither half a header nor undo may bring the old one to a new URL.
+        let endpoint = new.url != old.url || new.headers != old.headers;
+        if endpoint {
             self.headers_text = new.headers.join("\n");
-            self.upload_fields += 1;
         }
-        self.saved = settings.clone();
+        let changed = [endpoint, new.file_field != old.file_field, new.response_path != old.response_path];
+        for (field, changed) in self.upload_fields.iter_mut().zip(changed) {
+            *field += u32::from(changed);
+        }
         self.settings = settings;
     }
 
@@ -608,27 +627,27 @@ impl SettingsApp {
     }
 
     fn upload(&mut self, ui: &mut Ui) {
-        ui.push_id(self.upload_fields, |ui| self.endpoint(ui));
-        note(ui, "Uploads send the capture as a multipart/form-data POST and copy the link from the response.");
-    }
-
-    fn endpoint(&mut self, ui: &mut Ui) {
         let u = &mut self.settings.upload;
         let headers_text = &mut self.headers_text;
+        let [endpoint, file_field, response_path] = self.upload_fields;
         group(ui, "Endpoint", |rows| {
             rows.row("URL", Some("https, or http to this computer only"), |ui| {
-                ui.add(TextEdit::singleline(&mut u.url).hint_text("https://example.com/upload").desired_width(280.0))
+                ui.add(TextEdit::singleline(&mut u.url).id_salt(("url", endpoint)).hint_text("https://example.com/upload").desired_width(280.0))
             });
-            rows.row("File field", Some("Form field that carries the image"), |ui| ui.add(TextEdit::singleline(&mut u.file_field).desired_width(140.0)));
+            rows.row("File field", Some("Form field that carries the image"), |ui| {
+                ui.add(TextEdit::singleline(&mut u.file_field).id_salt(("file-field", file_field)).desired_width(140.0))
+            });
             rows.row("Link in response", Some("JSON path such as data.link; empty uses the whole response"), |ui| {
-                ui.add(TextEdit::singleline(&mut u.response_path).hint_text("data.link").desired_width(140.0))
+                ui.add(TextEdit::singleline(&mut u.response_path).id_salt(("link", response_path)).hint_text("data.link").desired_width(140.0))
             });
             rows.block("Headers", "One per line, such as Authorization: Bearer followed by your token", |ui| {
-                if ui.add(TextEdit::multiline(headers_text).hint_text("Authorization: Bearer …").desired_rows(3).desired_width(f32::INFINITY)).changed() {
+                let field = TextEdit::multiline(headers_text).id_salt(("headers", endpoint)).hint_text("Authorization: Bearer …");
+                if ui.add(field.desired_rows(3).desired_width(f32::INFINITY)).changed() {
                     u.headers = headers_text.lines().map(str::trim).filter(|l| l.contains(':')).map(str::to_owned).collect();
                 }
             });
         });
+        note(ui, "Uploads send the capture as a multipart/form-data POST and copy the link from the response.");
     }
 
     fn advanced(&mut self, ui: &mut Ui) {
@@ -670,12 +689,7 @@ impl eframe::App for SettingsApp {
     fn ui(&mut self, root: &mut Ui, _frame: &mut eframe::Frame) {
         root.ctx().request_repaint_after(Duration::from_secs(1)); // to follow what happens outside the window
         mac_keys::poll();
-        let modified = Settings::modified();
-        // What could not be saved here stays.
-        if modified != self.modified && self.settings == self.saved {
-            self.modified = modified;
-            self.show(Settings::load());
-        }
+        self.follow(Settings::modified(), Settings::load);
         self.login.poll(root.ctx());
         let sidebar = Frame::side_top_panel(root.style()).inner_margin(Margin::symmetric(10, 14));
         egui::Panel::left("tabs").exact_size(188.0).resizable(false).frame(sidebar).show(root, |ui| {
@@ -718,7 +732,8 @@ impl eframe::App for SettingsApp {
             // Only what changed here goes to disk, over the newest settings, so an editor's palette or preset edits survive.
             match self.settings.save_changes(&self.saved) {
                 Ok(merged) => {
-                    self.show(merged);
+                    self.show(merged.clone());
+                    self.saved = merged;
                     self.error = None;
                 }
                 Err(e) => self.error = Some(format!("Could not save settings: {e:#}")),
@@ -729,6 +744,8 @@ impl eframe::App for SettingsApp {
 
 #[cfg(test)]
 mod tests {
+    use shotcraft_engine::config::UploadSettings;
+
     use super::*;
 
     #[test]
@@ -742,13 +759,10 @@ mod tests {
         assert!(binding(Modifiers::NONE, Key::F9).is_some(), "bare F-keys are allowed");
     }
 
-    #[test]
-    fn undo_never_brings_an_old_token_to_the_new_url_of_another_window() {
-        let mut settings = Settings::default();
-        settings.upload.headers = vec!["Authorization: old".into()];
-        let mut app = SettingsApp {
+    fn app(settings: &Settings) -> SettingsApp {
+        SettingsApp {
             headers_text: settings.upload.headers.join("\n"),
-            upload_fields: 0,
+            upload_fields: [0; 3],
             saved: settings.clone(),
             settings: settings.clone(),
             modified: None,
@@ -758,49 +772,102 @@ mod tests {
             login: StartAtLogin { on: None, left: false },
             error: None,
             icon: None,
-        };
+        }
+    }
+
+    /// Another window saves `settings`, at a time of its own.
+    fn saved_elsewhere(app: &mut SettingsApp, settings: &Settings) {
+        let last = app.modified.unwrap_or(SystemTime::UNIX_EPOCH);
+        app.follow(Some(last + Duration::from_secs(1)), || settings.clone());
+    }
+
+    #[test]
+    fn what_could_not_be_saved_waits_but_gives_way_to_newer_settings() {
+        let mut disk = Settings::default();
+        let mut app = app(&disk);
+        // The save of these failed.
+        app.settings.upload.url = "https://draft.example/upload".into();
+        app.settings.hotkeys.capture_text = "F13".into();
+        app.settings.timer_seconds = 7;
+
+        disk.hotkeys.capture_area = "F14".into();
+        saved_elsewhere(&mut app, &disk);
+        assert_eq!(app.settings.hotkeys.capture_area, "F14", "a new shortcut shows");
+        assert_eq!(app.settings.upload.url, "https://draft.example/upload", "nobody else has changed the upload settings");
+
+        disk.upload.url = "https://newer.example/upload".into();
+        disk.timer_seconds = 9;
+        saved_elsewhere(&mut app, &disk);
+        assert_eq!(app.settings.upload, disk.upload);
+        assert_eq!(app.settings.timer_seconds, 9);
+        assert_eq!(app.settings.hotkeys.capture_text, "F13", "still waits");
+        assert_eq!(app.saved, disk, "so the next try writes only what still waits");
+    }
+
+    /// Opens the upload page without a window and puts the cursor into one of its text fields, counted from the top.
+    fn cursor_in(app: &mut SettingsApp, field: usize) -> egui::Context {
         let ctx = egui::Context::default();
         theme::setup(&ctx);
-        let mut time = 0.0;
-        let mut send = |app: &mut SettingsApp, event| {
-            time += 2.0; // so that the text fields remember every state
-            let input = egui::RawInput { time: Some(time), events: vec![event], ..Default::default() };
-            ctx.run_ui(input, |ui| app.upload(ui)).textures_delta.clear();
-        };
-        let press = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
-        let undo = press(Key::Z, Modifiers::COMMAND);
-
-        for _ in 0..4 {
-            send(&mut app, press(Key::Tab, Modifiers::NONE)); // to the last field, the headers
+        for _ in 0..=field {
+            press(&ctx, app, Key::Tab, Modifiers::NONE);
         }
-        send(&mut app, egui::Event::Text("er".into()));
-        assert_eq!(app.settings.upload.headers, ["Authorization: older"]);
-        send(&mut app, undo.clone());
-        assert_eq!(app.settings.upload.headers, ["Authorization: old"], "undo works in this field");
+        ctx
+    }
 
-        send(&mut app, egui::Event::Text("\nX-To".into()));
+    fn send(ctx: &egui::Context, app: &mut SettingsApp, event: egui::Event) {
+        // Later every time, so that the text fields remember every state.
+        let time = Some(ctx.input(|i| i.time) + 2.0);
+        let input = egui::RawInput { time, events: vec![event], ..Default::default() };
+        ctx.run_ui(input, |ui| app.upload(ui)).textures_delta.clear();
+    }
+
+    fn press(ctx: &egui::Context, app: &mut SettingsApp, key: Key, modifiers: Modifiers) {
+        send(ctx, app, egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
+    }
+
+    #[test]
+    fn undo_never_brings_back_what_another_window_has_replaced() {
+        type Replace = fn(&mut UploadSettings);
+        let cases: [(usize, Replace); 5] = [
+            (0, |u| u.url = "https://new.example".into()),
+            (1, |u| u.file_field = "new".into()),
+            (2, |u| u.response_path = "new".into()),
+            (3, |u| u.headers = vec!["Token: new".into()]),
+            (3, |u| u.url = "https://new.example".into()), // which the old token must never reach
+        ];
+        for (field, replace) in cases {
+            let old = UploadSettings { url: "https://old.example".into(), headers: vec!["Token: old".into()], ..Default::default() };
+            let mut app = app(&Settings { upload: old.clone(), ..Default::default() });
+            let ctx = cursor_in(&mut app, field);
+            send(&ctx, &mut app, egui::Event::Text("er".into()));
+            assert_ne!(app.settings.upload, old, "typing into field {field}");
+            press(&ctx, &mut app, Key::Z, Modifiers::COMMAND);
+            assert_eq!(app.settings.upload, old, "undo in field {field}");
+            send(&ctx, &mut app, egui::Event::Text("er".into()));
+            app.saved = app.settings.clone();
+
+            let mut settings = app.saved.clone();
+            replace(&mut settings.upload);
+            saved_elsewhere(&mut app, &settings);
+            press(&ctx, &mut app, Key::Z, Modifiers::COMMAND);
+            assert_eq!(app.settings.upload, settings.upload, "undo in field {field} after another window");
+        }
+    }
+
+    #[test]
+    fn half_a_header_stays_until_the_url_or_a_token_changes_elsewhere() {
+        let mut settings = Settings::default();
+        settings.upload.headers = vec!["Token: old".into()];
+        let mut app = app(&settings);
+        let ctx = cursor_in(&mut app, 3);
+        send(&ctx, &mut app, egui::Event::Text("\nX-He".into()));
         settings.upload.file_field = "photo".into();
-        app.show(settings.clone());
-        send(&mut app, egui::Event::Text("ken".into()));
-        assert_eq!(app.headers_text, "Authorization: old\nX-Token", "another field changes nothing here");
-        settings.upload.url = "https://other.example/upload".into();
-        app.show(settings.clone());
-        assert_eq!(app.headers_text, "Authorization: old", "half a header is not for the new URL");
-
-        settings.upload.url = "https://new.example/upload".into();
-        settings.upload.headers = vec!["Authorization: new".into()];
-        app.show(settings.clone());
-        send(&mut app, undo.clone());
-        assert_eq!(app.settings.upload, settings.upload, "undo with the cursor still in the field");
-        for _ in 0..4 {
-            send(&mut app, press(Key::Tab, Modifiers::NONE));
-        }
-        send(&mut app, egui::Event::Text("er".into()));
-        assert_eq!(app.settings.upload.headers, ["Authorization: newer"]);
-        for _ in 0..3 {
-            send(&mut app, undo.clone());
-        }
-        assert_eq!(app.settings.upload, settings.upload, "undo after coming back to the field");
+        saved_elsewhere(&mut app, &settings);
+        send(&ctx, &mut app, egui::Event::Text("ader".into()));
+        assert_eq!(app.headers_text, "Token: old\nX-Header", "the cursor stays, too");
+        settings.upload.url = "https://new.example".into();
+        saved_elsewhere(&mut app, &settings);
+        assert_eq!(app.headers_text, "Token: old", "it can hold the token for the old URL");
     }
 
     #[test]
