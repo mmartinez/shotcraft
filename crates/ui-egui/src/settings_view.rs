@@ -286,11 +286,15 @@ impl StartAtLogin {
     }
 
     pub(crate) fn show(&mut self, ui: &mut Ui) {
+        if self.on.is_some() {
+            group(ui, "", |rows| self.row(rows));
+        }
+    }
+
+    pub(crate) fn row(&mut self, rows: &mut Rows<'_>) {
         let Some(mut on) = self.on else { return };
-        let mut changed = false;
         let help = (!on_wayland()).then_some("Your shortcuts work as soon as you log in");
-        group(ui, "", |rows| changed = rows.switch("Start at login", help, &mut on).changed());
-        if !changed {
+        if !rows.switch("Start at login", help, &mut on).changed() {
             return;
         }
         let result = autostart::set(on);

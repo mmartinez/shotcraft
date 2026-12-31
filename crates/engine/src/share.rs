@@ -48,6 +48,18 @@ where
     launch(this_app().args(args));
 }
 
+/// Run another mode of this app and wait until it has ended.
+pub fn run<I, S>(args: I)
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    let mut app = this_app();
+    if let Err(err) = app.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status() {
+        eprintln!("failed to run {}: {err}", app.get_program().to_string_lossy());
+    }
+}
+
 /// Whether a mode launched now may record the screen. macOS keeps telling a running process "no" after the
 /// user has allowed it, so this asks through a new one.
 pub fn screen_access() -> bool {

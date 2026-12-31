@@ -31,6 +31,7 @@ impl<A: eframe::App> Window<A> {
         std::fs::create_dir_all(run_dir()).unwrap();
         let ctx = egui::Context::default();
         theme::setup(&ctx);
+        ctx.all_styles_mut(|style| style.animation_time = 0.0); // A page that fades in shows nothing in its first frame.
         ctx.enable_accesskit();
         Some(Self { app: app(), ctx, size })
     }

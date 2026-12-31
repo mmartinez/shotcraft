@@ -147,6 +147,13 @@ pub fn list() -> Vec<Entry> {
     v
 }
 
+/// The id of the newest capture, without reading all of them. Later ids are greater.
+pub fn newest() -> Option<String> {
+    let ids = std::fs::read_dir(history_dir()).ok()?.flatten().filter_map(|e| e.file_name().into_string().ok());
+    // A capture that is being saved has no meta.json yet.
+    ids.max().filter(|id| get(id).is_some())
+}
+
 pub fn load_doc(id: &str) -> Result<Doc> {
     let project = project_path(id);
     Ok(if project.exists() { Doc::load_project(&project)? } else { Doc::open(&image_path(id))? })

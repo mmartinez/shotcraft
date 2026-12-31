@@ -133,6 +133,22 @@ pub fn changed_system_shortcuts() -> Vec<SystemShortcut> {
     Vec::new()
 }
 
+/// The folder for the Mac's own screenshots, if the user has chosen one.
+#[cfg(all(target_os = "macos", not(test)))]
+pub fn screenshot_folder() -> Option<std::path::PathBuf> {
+    use objc2_foundation::{NSString, NSUserDefaults, ns_string};
+
+    let settings = NSUserDefaults::standardUserDefaults().persistentDomainForName(ns_string!("com.apple.screencapture"))?;
+    let folder = settings.objectForKey(ns_string!("location"))?.downcast::<NSString>().ok()?;
+    let folder = std::path::PathBuf::from(folder.stringByExpandingTildeInPath().to_string());
+    folder.is_dir().then_some(folder)
+}
+
+#[cfg(not(all(target_os = "macos", not(test))))]
+pub fn screenshot_folder() -> Option<std::path::PathBuf> {
+    None
+}
+
 /// Keep the windows out of the Dock (macOS), like the tray daemon. The app bundle says the same in its
 /// Info.plist, but a bare binary has none.
 #[cfg(target_os = "macos")]

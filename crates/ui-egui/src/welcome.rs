@@ -1,28 +1,35 @@
-//! First steps, one at a time: the permission macOS asks for, the keys that take screenshots, and the one shortcut to
-//! remember. The daemon opens this on the first start, whenever macOS does not let ShotCraft record the screen, and
-//! when the user opens ShotCraft although it is running.
+//! First steps, one at a time: the permission macOS asks for, the keys that take screenshots, and the first screenshot.
+//! The daemon opens this on the first start, whenever macOS does not let ShotCraft record the screen, and when the user
+//! opens ShotCraft although it is running.
 
 use std::cell::Cell;
+use std::collections::HashMap;
+use std::mem::Discriminant;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use egui::emath::{TSTransform, easing};
 use egui::{
-    Align, Align2, Button, Color32, FontId, Frame, Galley, Key, Layout, Margin, Pos2, Rect, RichText, Role, Sense, Stroke, StrokeKind, TextureHandle, Ui, Vec2,
-    ViewportCommand, WidgetInfo, pos2, vec2,
+    Align, Align2, Button, Color32, ColorImage, FontFamily, FontId, Frame, Galley, Key, Layout, Margin, Pos2, Rect, RichText, Role, Sense, Stroke, StrokeKind,
+    TextureHandle, Ui, UiBuilder, Vec2, ViewportCommand, WidgetInfo, pos2, vec2,
 };
 use egui_phosphor::regular as icon;
 
 use shotcraft_engine::config::{Hotkeys, Settings, State, run_dir};
-use shotcraft_engine::{capture, share};
+use shotcraft_engine::doc::fonts;
+use shotcraft_engine::{capture, history, share};
 
 use crate::mac_keys::{self, Blocked, MacUse};
-use crate::settings_view::{StartAtLogin, boxed, info, key_label, medium, on_wayland, wayland_banner};
+use crate::settings_view::{StartAtLogin, boxed, group, key_label, medium, on_wayland, wayland_banner};
 use crate::{platform, theme};
 
-const SIZE: Vec2 = vec2(460.0, 420.0);
+const SIZE: Vec2 = vec2(560.0, 600.0);
+/// The pictures of the pages have a shadow, so they are larger than what they show.
+const PICTURE: f32 = 128.0;
+const BUTTONS: f32 = 36.0;
 
 const WHERE_IS_IT: &str = if cfg!(target_os = "macos") {
     "ShotCraft's icon is in the menu bar. If you can't see it, the notch or an app that hides icons may be covering it."
@@ -34,10 +41,11 @@ const WHERE_IS_IT: &str = if cfg!(target_os = "macos") {
 
 /// The first thing that is still to do, so the window goes on in the right place after macOS has restarted ShotCraft.
 enum Page {
-    Permission,
+    Screen,
     ChooseKeys,
     FreeKeys(Blocked),
     Ready,
+    Worked,
 }
 
 struct Welcome {
@@ -46,13 +54,21 @@ struct Welcome {
     allowed: Arc<AtomicBool>,
     /// The user has been through the first start, so ShotCraft had the permission and the keys are chosen.
     welcomed: bool,
+    /// The user has gone on from the first page.
+    continued: bool,
     /// The user has gone to the privacy settings from here.
     been_there: bool,
     /// The user does not want to turn off keys that macOS took back right now.
     not_now: bool,
+    /// The folder ShotCraft has taken over from the Mac's screenshot tool.
+    folder: Option<String>,
     login: StartAtLogin,
     try_it: Rc<Cell<bool>>,
-    icon: Option<TextureHandle>,
+    /// The first screenshot, once there is one.
+    shot: Arc<Mutex<Option<ColorImage>>>,
+    pictures: HashMap<&'static str, TextureHandle>,
+    /// The page that shows, and since when.
+    shown: Option<(Discriminant<Page>, f64)>,
 }
 
 /// Names the process that shows the window. A newer window writes itself in and `close` removes the file; a
@@ -100,31 +116,71 @@ pub fn goes_on() -> bool {
 pub fn run() -> anyhow::Result<()> {
     std::fs::create_dir_all(run_dir())?;
     std::fs::write(current_window(), std::process::id().to_string())?;
-    let builder = egui::ViewportBuilder::default().with_title("ShotCraft").with_inner_size(SIZE).with_resizable(false);
+    let first = !State::load().welcomed;
+    let mac = platform::screenshot_folder().filter(|_| first);
+    if let Some(folder) = &mac
+        && Settings::modified().is_none()
+    {
+        // Whoever has told the Mac where to save screenshots expects them there.
+        Settings::update(|s| s.save_dir.clone_from(folder))?;
+    }
+    let mut shot = None;
+    loop {
+        let before = history::newest();
+        let taken_over = mac.as_ref().filter(|folder| Settings::load().save_dir == **folder);
+        let folder = taken_over.and_then(|folder| Some(folder.file_name()?.to_string_lossy().into_owned()));
+        if !show(first, folder, shot)? {
+            return Ok(());
+        }
+        // Give the compositor a moment to remove this window, or it ends up in the capture.
+        std::thread::sleep(Duration::from_millis(250));
+        share::run(["capture-area"]);
+        // The first time, the window comes back and says that it worked.
+        if !first || !is_current() {
+            return Ok(());
+        }
+        shot = history::newest().filter(|id| before.as_ref() < Some(id)).and_then(|id| small(&id));
+    }
+}
+
+/// Whether no newer window has taken this one's place, and ShotCraft has not quit.
+fn is_current() -> bool {
+    std::fs::read_to_string(current_window()).is_ok_and(|id| id == std::process::id().to_string())
+}
+
+/// Show the window until it closes. Whether the user wants to take a screenshot now.
+fn show(first: bool, folder: Option<String>, shot: Option<ColorImage>) -> anyhow::Result<bool> {
+    let mut builder = egui::ViewportBuilder::default().with_title("ShotCraft").with_inner_size(SIZE).with_resizable(false);
+    if cfg!(target_os = "macos") {
+        // The page reaches up to the top edge, behind the window's three buttons.
+        builder = builder.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false);
+    }
     let try_it = Rc::new(Cell::new(false));
     let allowed = Arc::new(AtomicBool::new(capture::screen_access()));
     let replaced = Arc::new(AtomicBool::new(false));
+    let shot = Arc::new(Mutex::new(shot));
     let (app_try_it, app_allowed, app_replaced) = (try_it.clone(), allowed.clone(), replaced.clone());
     let login = StartAtLogin::ask();
     theme::run("shotcraft-welcome", builder, move |ctx| {
-        watch(ctx.clone(), app_allowed.clone(), app_replaced);
+        watch(ctx.clone(), app_allowed.clone(), app_replaced, first.then(|| shot.clone()));
         Welcome {
             settings: Settings::load(),
             settings_modified: Settings::modified(),
             allowed: app_allowed,
             welcomed: State::load().welcomed,
+            continued: false,
             been_there: false,
             not_now: false,
+            folder,
             login: StartAtLogin::new(login),
             try_it: app_try_it,
-            icon: theme::app_icon(128).map(|(rgba, size)| {
-                let size = size as usize;
-                ctx.load_texture("app-icon", egui::ColorImage::from_rgba_unmultiplied([size, size], &rgba), egui::TextureOptions::LINEAR)
-            }),
+            shot,
+            pictures: HashMap::new(),
+            shown: None,
         }
     })?;
     if replaced.load(Ordering::Relaxed) {
-        return Ok(());
+        return Ok(false);
     }
     // Only once the user has closed it: macOS restarts the app when the permission is turned on, and the window
     // should come back then to say that it worked.
@@ -133,27 +189,38 @@ pub fn run() -> anyhow::Result<()> {
     if allowed.load(Ordering::Relaxed) {
         State::update(|s| s.welcomed = true);
     }
-    if try_it.get() {
-        // Give the compositor a moment to remove this window, or it ends up in the capture.
-        std::thread::sleep(Duration::from_millis(250));
-        share::spawn(["capture-area"]);
-    }
-    Ok(())
+    Ok(try_it.get())
+}
+
+/// A capture, small enough for the window.
+fn small(id: &str) -> Option<ColorImage> {
+    let image = history::load_image(id).ok()?;
+    // Twice its size in the window, for sharp screens.
+    let scale = (2.0 * SHOT / vec2(image.width() as f32, image.height() as f32)).min_elem().min(1.0);
+    let size = [image.width(), image.height()].map(|side| ((side as f32 * scale).round() as u32).max(1));
+    let image = image::imageops::thumbnail(&image, size[0], size[1]);
+    Some(ColorImage::from_rgba_unmultiplied(size.map(|side| side as usize), image.as_raw()))
 }
 
 /// Follow what happens outside the window, once a second: the permission turned on or off, shortcuts changed in
-/// Settings (`ui` reloads them), and a newer window or ShotCraft quitting, which both close this one.
-fn watch(ctx: egui::Context, allowed: Arc<AtomicBool>, replaced: Arc<AtomicBool>) {
-    let me = std::process::id().to_string();
+/// Settings (`ui` reloads them), the first screenshot, and a newer window or ShotCraft quitting, which both close this one.
+fn watch(ctx: egui::Context, allowed: Arc<AtomicBool>, replaced: Arc<AtomicBool>, shot: Option<Arc<Mutex<Option<ColorImage>>>>) {
     let mut asked = false;
+    let mut newest = history::newest();
     std::thread::spawn(move || {
-        while std::fs::read_to_string(current_window()).is_ok_and(|id| id == me) {
+        while is_current() {
             if cfg!(target_os = "macos") {
                 let access = share::screen_access();
                 if !access && !std::mem::replace(&mut asked, true) {
                     let _ = std::fs::write(unfinished(), "");
                 }
                 allowed.store(access, Ordering::Relaxed);
+            }
+            if let Some(shot) = &shot
+                && let Some(id) = history::newest().filter(|id| newest.as_ref() < Some(id))
+            {
+                *shot.lock().unwrap_or_else(PoisonError::into_inner) = small(&id);
+                newest = Some(id);
             }
             ctx.request_repaint();
             std::thread::sleep(Duration::from_secs(1));
@@ -163,47 +230,107 @@ fn watch(ctx: egui::Context, allowed: Arc<AtomicBool>, replaced: Arc<AtomicBool>
     });
 }
 
-fn primary(text: &str) -> Button<'_> {
-    Button::new(RichText::new(text).color(Color32::WHITE)).fill(theme::ACCENT)
+fn bold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(fonts::ANNOTATION_FAMILY.into()))
 }
 
-/// What the user has to do in another app, as numbered steps.
-fn instructions(ui: &mut Ui, steps: &[&str]) {
-    boxed(ui, |ui| {
-        ui.add_space(5.0);
-        for (i, step) in steps.iter().enumerate() {
-            ui.add_space(8.0);
-            ui.horizontal_top(|ui| {
-                let (circle, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
-                let visuals = ui.visuals();
-                ui.painter().circle_filled(circle.center(), 11.0, visuals.widgets.inactive.bg_fill);
-                ui.painter().text(circle.center(), Align2::CENTER_CENTER, i + 1, medium(12.5), visuals.text_color());
-                ui.add_space(4.0);
-                ui.vertical(|ui| {
-                    ui.add_space((22.0 - ui.text_style_height(&egui::TextStyle::Body)) / 2.0);
-                    ui.add(egui::Label::new(*step).wrap());
-                });
-            });
-            ui.add_space(8.0);
-        }
-        ui.add_space(5.0);
+/// What a page is about, in the middle below its picture.
+fn heading(ui: &mut Ui, title: &str, text: &str) {
+    ui.vertical_centered(|ui| {
+        ui.add_space(8.0);
+        ui.label(RichText::new(title).font(bold(25.0)).color(ui.visuals().strong_text_color()));
+        ui.add_space(1.0);
+        ui.label(RichText::new(text).size(15.0).color(ui.visuals().weak_text_color()));
     });
 }
 
-/// The last line of a page: where the user is or can go on the left, the buttons on the right.
-fn footer(ui: &mut Ui, left: impl FnOnce(&mut Ui), buttons: impl FnOnce(&mut Ui)) {
-    ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-        ui.horizontal(|ui| {
-            left(ui);
-            ui.with_layout(Layout::right_to_left(Align::Center), buttons);
-        });
-    });
+/// A button with round ends. The main one of a page has the accent colour.
+fn pill(ui: &mut Ui, text: &str, main: bool) -> egui::Response {
+    let height = ui.available_height().min(BUTTONS);
+    ui.spacing_mut().button_padding.x = height / 2.0;
+    let text = RichText::new(text).font(medium(14.0));
+    let button = if main { Button::new(text.color(Color32::WHITE)).fill(theme::ACCENT) } else { Button::new(text) };
+    ui.add(button.corner_radius(height / 2.0).min_size(vec2(0.0, height)))
 }
 
-fn step(ui: &mut Ui, number: usize, counted: bool) {
-    if counted {
-        ui.label(RichText::new(format!("Step {number} of 2")).color(ui.visuals().weak_text_color()));
+fn back(ui: &mut Ui) -> bool {
+    let button = Button::new(RichText::new(icon::ARROW_LEFT).size(16.0)).corner_radius(BUTTONS / 2.0).min_size(Vec2::splat(BUTTONS));
+    let response = ui.add(button);
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Back"));
+    response.clicked()
+}
+
+/// The buttons of a page, side by side in the middle of its lower edge.
+fn buttons(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    let id = ui.scope_id().with("buttons");
+    let known = ui.data(|data| data.get_temp::<f32>(id));
+    let page = ui.max_rect();
+    let left = page.center().x - known.unwrap_or_default() / 2.0;
+    let row = Rect::from_min_max(pos2(left, page.bottom() - BUTTONS), page.max);
+    let row = ui.scope_builder(UiBuilder::new().max_rect(row).layout(Layout::left_to_right(Align::Center)), add);
+    let width = row.response.rect.width();
+    if known != Some(width) {
+        ui.data_mut(|data| data.insert_temp(id, width));
+        ui.ctx().request_discard("the buttons know their width now");
     }
+}
+
+/// One or two cards side by side in one box, each with what `add` puts into it.
+fn cards(ui: &mut Ui, count: usize, mut add: impl FnMut(&mut Ui, usize)) {
+    ui.add_space(20.0);
+    let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), 228.0), Sense::hover());
+    let line = ui.visuals().widgets.noninteractive.bg_stroke;
+    ui.painter().rect(all, 14, theme::box_fill(ui.visuals()), line, StrokeKind::Inside);
+    let width = all.width() / count as f32;
+    for i in 0..count {
+        let card = Rect::from_min_size(all.min + vec2(i as f32 * width, 0.0), vec2(width, all.height()));
+        if i > 0 {
+            ui.painter().vline(card.left(), all.shrink(1.0).y_range(), line);
+        }
+        let inside = UiBuilder::new().id_salt(i).max_rect(card.shrink2(vec2(20.0, 20.0))).layout(Layout::top_down(Align::Center));
+        ui.scope_builder(inside, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            add(ui, i);
+        });
+    }
+}
+
+/// What a card is about, below its picture: a name, a word on how much it matters, and a sentence.
+fn about(ui: &mut Ui, name: &str, badge: &str, text: &str) {
+    let visuals = ui.visuals().clone();
+    ui.add_space(10.0);
+    ui.label(RichText::new(name).font(medium(15.0)).color(visuals.strong_text_color()));
+    ui.add_space(6.0);
+    let badge = ui.painter().layout_no_wrap(badge.to_owned(), FontId::proportional(11.5), visuals.text_color());
+    let (around, response) = ui.allocate_exact_size(badge.size() + vec2(18.0, 5.0), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, badge.text()));
+    ui.painter().rect_filled(around, around.height() / 2.0, visuals.widgets.inactive.bg_fill);
+    ui.painter().galley(around.center() - badge.size() / 2.0, badge, visuals.text_color());
+    ui.add_space(8.0);
+    ui.label(RichText::new(text).size(13.0).color(visuals.weak_text_color()));
+}
+
+/// The lower end of a card: a button, or that nothing is left to do.
+fn card_button<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let end = ui.max_rect();
+    let end = Rect::from_min_max(pos2(end.left(), end.bottom() - 31.0), end.max);
+    ui.scope_builder(UiBuilder::new().max_rect(end).layout(Layout::top_down(Align::Center)), add).inner
+}
+
+/// Something is done, in green.
+fn done(ui: &mut Ui, text: &str) {
+    ui.add_space(6.0);
+    ui.label(RichText::new(format!("{}  {text}", icon::CHECK_CIRCLE)).font(medium(14.0)).color(theme::success(ui.visuals())));
+}
+
+/// A green mark on the corner of a picture. It pops up a little after the picture, `t` running from 0 to 1.
+fn check_mark(ui: &Ui, at: Pos2, t: f32) {
+    let size = easing::back_out(((t - 0.35) / 0.65).clamp(0.0, 1.0));
+    let painter = ui.painter();
+    painter.circle_filled(at, 19.0 * size, ui.visuals().panel_fill);
+    painter.circle_filled(at, 15.5 * size, Color32::from_rgb(47, 180, 87));
+    let line = [vec2(-6.5, 0.5), vec2(-1.8, 5.2), vec2(6.8, -4.8)].map(|p| at + p * size).to_vec();
+    painter.add(egui::Shape::line(line, Stroke::new(3.2 * size, Color32::WHITE)));
 }
 
 /// What screen readers say for keys, which are only painted.
@@ -282,35 +409,32 @@ impl KeyCaps {
     }
 }
 
-/// One of the two sets of keys, with what it does and what it takes. Whether the user has clicked it.
-fn choice(ui: &mut Ui, size: Vec2, bindings: [&str; 3], name: &str, effect: &str, (glyph, effort): (&str, &str)) -> bool {
-    const PAD: f32 = 16.0;
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let label = || format!("{name}, {}, 4 and 5. {effect} {effort}.", spoken(bindings[0]));
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label()));
-    let visuals = ui.visuals();
-    let fill = if response.is_pointer_button_down_on() { visuals.widgets.inactive.weak_bg_fill } else { theme::box_fill(visuals) };
-    let marked = response.hovered() || response.has_focus();
-    let stroke = if marked { Stroke::new(1.5, theme::ACCENT) } else { visuals.widgets.noninteractive.bg_stroke };
-    let painter = ui.painter();
-    painter.rect(rect, 10, fill, stroke, StrokeKind::Inside);
-
-    let inner = rect.shrink(PAD);
-    let mut x = inner.left();
+/// A set of three shortcuts, as the picture of a card.
+fn key_set(ui: &mut Ui, bindings: [&str; 3]) {
     // The keys that go with 3, 4 and 5 are the same for all three.
     let (with, _) = bindings[0].rsplit_once('+').unwrap_or_default();
-    for (i, keys) in std::iter::once(with).chain(bindings.map(|binding| binding.rsplit_once('+').map_or(binding, |(_, key)| key))).enumerate() {
-        x = KeyCaps::new(ui, 27.0, keys).paint(ui, pos2(x, inner.top() + 13.5)) + if i == 0 { 9.0 } else { 4.0 };
+    let digits = bindings.map(|binding| binding.rsplit_once('+').map_or(binding, |(_, key)| key));
+    let caps: Vec<_> = std::iter::once(with).chain(digits).filter(|keys| !keys.is_empty()).map(|keys| KeyCaps::new(ui, 27.0, keys)).collect();
+    let gap = |i: usize| if i == 0 { 9.0 } else { 4.0 };
+    let width = caps.iter().enumerate().map(|(i, keys)| keys.width() + gap(i)).sum::<f32>() - gap(caps.len());
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 44.0), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{}, 4 and 5", spoken(bindings[0]))));
+    let mut x = rect.left();
+    for (i, keys) in caps.iter().enumerate() {
+        x = keys.paint(ui, pos2(x, rect.center().y)) + gap(i);
     }
-    let (strong, text, weak) = (visuals.strong_text_color(), visuals.text_color(), visuals.weak_text_color());
-    let name = painter.layout_no_wrap(name.to_owned(), medium(14.0), strong);
-    let effect = painter.layout(effect.to_owned(), FontId::proportional(12.5), text, inner.width());
-    let at = inner.left_top() + vec2(0.0, 43.0);
-    painter.galley(at + vec2(0.0, name.size().y + 4.0), effect, text);
-    painter.galley(at, name, strong);
-    let glyph = painter.text(inner.left_bottom() + vec2(0.0, 2.0), Align2::LEFT_BOTTOM, glyph, FontId::proportional(14.0), weak);
-    painter.text(pos2(glyph.right() + 5.0, glyph.center().y), Align2::LEFT_CENTER, effort, FontId::proportional(12.0), weak);
-    response.clicked()
+}
+
+/// The keys of one shortcut at the right end of a row.
+fn row_keys(ui: &mut Ui, binding: &str, name: &str) {
+    if binding.is_empty() {
+        ui.label(RichText::new("No shortcut").color(ui.visuals().weak_text_color()));
+        return;
+    }
+    let keys = KeyCaps::new(ui, 26.0, binding);
+    let (rect, response) = ui.allocate_exact_size(vec2(keys.width(), 28.0), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{name} shortcut: {}", spoken(binding))));
+    keys.paint(ui, rect.left_center());
 }
 
 /// One of the keys, and whether macOS still answers it.
@@ -330,36 +454,17 @@ fn key_state(ui: &mut Ui, binding: &str, what: &str, used: MacUse) {
     painter.text(pos2(glyph.left() - 8.0, rect.center().y), Align2::RIGHT_CENTER, state, font, text);
 }
 
-/// The one shortcut to remember, and what to do with it.
-fn shortcut(ui: &mut Ui, binding: &str, text: &str) {
-    const HEIGHT: f32 = 50.0;
-    boxed(ui, |ui| {
-        ui.vertical_centered(|ui| {
-            ui.add_space(22.0);
-            if binding.is_empty() {
-                ui.add_space(HEIGHT / 2.0);
-                ui.label("Capture Area has no shortcut");
-                ui.add_space(HEIGHT / 2.0);
-            } else {
-                let mut keys = KeyCaps::new(ui, HEIGHT, binding);
-                if keys.width() > ui.available_width() {
-                    keys = KeyCaps::new(ui, HEIGHT * ui.available_width() / keys.width(), binding);
-                }
-                let (rect, response) = ui.allocate_exact_size(vec2(keys.width(), HEIGHT), Sense::hover());
-                response.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("Capture Area shortcut: {}", spoken(binding))));
-                keys.paint(ui, rect.left_center());
-                ui.add_space(12.0);
-                ui.label(text);
-            }
-            ui.add_space(20.0);
-        });
-    });
-}
+/// How much room the first screenshot gets.
+const SHOT: Vec2 = vec2(420.0, 236.0);
 
 impl Welcome {
     fn page(&self) -> Page {
-        if !self.allowed.load(Ordering::Relaxed) {
-            return Page::Permission;
+        if self.shot.lock().unwrap_or_else(PoisonError::into_inner).is_some() || self.pictures.contains_key("shot") {
+            return Page::Worked;
+        }
+        let first_page = cfg!(target_os = "macos") && !self.welcomed && !self.continued;
+        if first_page || !self.allowed.load(Ordering::Relaxed) {
+            return Page::Screen;
         }
         match mac_keys::blocked(&self.settings.hotkeys) {
             Some(blocked) if blocked.waiting || !self.not_now => Page::FreeKeys(blocked),
@@ -373,40 +478,45 @@ impl Welcome {
         cfg!(target_os = "macos") && !self.welcomed && self.settings.hotkeys == Hotkeys::default()
     }
 
-    fn header(&self, ui: &mut Ui, title: &str, text: &str) {
-        ui.horizontal(|ui| {
-            if let Some(icon) = &self.icon {
-                ui.add(egui::Image::new(icon).fit_to_exact_size(vec2(56.0, 56.0)));
-                ui.add_space(6.0);
-            }
-            ui.vertical(|ui| {
-                ui.add_space(6.0);
-                ui.label(RichText::new(title).font(medium(20.0)).color(ui.visuals().strong_text_color()));
-                ui.label(text);
-            });
-        });
-        ui.add_space(20.0);
+    /// One of the window's own pictures in the middle of `rect`, `size` wide.
+    fn picture(&mut self, ui: &Ui, name: &'static str, png: &[u8], rect: Rect, size: f32) {
+        if !self.pictures.contains_key(name)
+            && let Some(texture) = theme::picture(ui.ctx(), name, png)
+        {
+            self.pictures.insert(name, texture);
+        }
+        if let Some(texture) = self.pictures.get(name) {
+            egui::Image::new(texture).paint_at(ui, Rect::from_center_size(rect.center(), Vec2::splat(size)));
+        }
     }
 
-    fn permission(&mut self, ui: &mut Ui) {
-        const RESTART: &str = "Let macOS restart ShotCraft. Then you're back here.";
-        if self.welcomed {
-            self.header(ui, "Allow screen recording again", "macOS forgets it when ShotCraft is updated.");
-            let remove = "Open System Settings, select ShotCraft in the list and click the minus button.";
-            instructions(ui, &[remove, "Click the button here again and turn on ShotCraft.", RESTART]);
-        } else {
-            self.header(ui, "Allow screen recording", "macOS asks for this before any screenshot.");
-            instructions(ui, &["Open System Settings with the button below.", "Turn on ShotCraft in the list.", RESTART]);
-            if self.been_there {
-                info(ui, "Is ShotCraft already on? Select it, click the minus button, then click the button here again.");
-            }
-        }
-        let counted = self.keys_open();
-        footer(
-            ui,
-            |ui| step(ui, 1, counted),
-            |ui| {
-                if ui.add(primary("Open System Settings")).clicked() {
+    /// The large picture at the top of a page.
+    fn top_picture(&mut self, ui: &mut Ui, name: &'static str, png: &[u8], t: f32) {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), PICTURE), Sense::hover());
+        self.picture(ui, name, png, rect, PICTURE * egui::lerp(0.9..=1.0, t));
+    }
+
+    /// The first page: what ShotCraft needs from the system.
+    fn screen(&mut self, ui: &mut Ui, t: f32) {
+        self.top_picture(ui, "screen", include_bytes!("../../../assets/welcome/screen.png"), t);
+        let allowed = self.allowed.load(Ordering::Relaxed);
+        let title = if self.welcomed { "Let ShotCraft see your screen again" } else { "Let ShotCraft see your screen" };
+        let text = match (allowed, self.been_there, self.welcomed) {
+            (true, ..) => "That is all macOS wants to know.",
+            (_, true, true) => "Is it in the list already? Select it, click the minus button, then click Allow again.",
+            (_, true, false) => "Turn on ShotCraft in the list. macOS then restarts it, and you are back here.",
+            (_, _, true) => "macOS forgets this permission when ShotCraft is updated.",
+            _ => "macOS asks for this once, before the first screenshot.",
+        };
+        heading(ui, title, text);
+        cards(ui, 1, |ui, _| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
+            self.picture(ui, "display", include_bytes!("../../../assets/welcome/display.png"), rect, 44.0);
+            about(ui, "Screen recording", "Needed", "Lets ShotCraft take pictures of windows and areas.");
+            card_button(ui, |ui| {
+                if allowed {
+                    done(ui, "Allowed");
+                } else if pill(ui, "Allow", true).clicked() {
                     self.been_there = true;
                     // Puts ShotCraft into the list.
                     capture::request_screen_access();
@@ -414,30 +524,40 @@ impl Welcome {
                         share::warn("Could not open the privacy settings", "Open them yourself and turn on Screen Recording for ShotCraft.");
                     }
                 }
-            },
-        );
+            });
+        });
+        buttons(ui, |ui| {
+            ui.add_enabled_ui(allowed, |ui| self.continued |= pill(ui, "Continue", allowed).clicked());
+        });
     }
 
-    fn choose_keys(&mut self, ui: &mut Ui) {
-        const GAP: f32 = 12.0;
-        self.header(ui, "Choose your screenshot keys", "Click one. You can change it later in Settings.");
-        let size = vec2((ui.available_width() - GAP) / 2.0, 168.0);
+    fn choose_keys(&mut self, ui: &mut Ui, t: f32) {
+        self.top_picture(ui, "keys", include_bytes!("../../../assets/welcome/keys.png"), t);
+        heading(ui, "Choose your screenshot keys", "3 captures the whole screen, 4 an area, and 5 shows all modes.");
         let keys = &self.settings.hotkeys;
-        let (mut mac, mut separate) = (false, false);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = GAP;
-            let bindings = mac_keys::KEYS.map(|key| key.binding);
-            mac = choice(ui, size, bindings, "The Mac's own keys", "ShotCraft takes over from Apple's screenshot tool.", (icon::GEAR, "Needs System Settings"));
-            let bindings = [&keys.capture_fullscreen, &keys.capture_area, &keys.all_in_one].map(String::as_str);
-            separate = choice(ui, size, bindings, "Separate keys", "Apple's screenshot tool keeps its own.", (icon::CHECK, "Nothing to set up"));
+        let separate = [&keys.capture_fullscreen, &keys.capture_area, &keys.all_in_one].map(String::as_str);
+        let mut chosen = None;
+        cards(ui, 2, |ui, card| {
+            let (bindings, button) = if card == 0 { (mac_keys::KEYS.map(|key| key.binding), "Use the Mac's Keys") } else { (separate, "Use Separate Keys") };
+            key_set(ui, bindings);
+            if card == 0 {
+                about(ui, "The Mac's own keys", "Needs System Settings", "ShotCraft takes over from Apple's screenshot tool.");
+            } else {
+                about(ui, "Separate keys", "Nothing to set up", "Apple's screenshot tool keeps its own.");
+            }
+            if card_button(ui, |ui| pill(ui, button, false).clicked()) {
+                chosen = Some(card);
+            }
         });
-        ui.add_space(4.0);
-        info(ui, "3 captures the whole screen, 4 an area, and 5 shows all modes.");
-        footer(ui, |ui| step(ui, 2, true), |_| ());
-        if mac {
-            mac_keys::want(ui.ctx());
-        } else if separate {
-            self.keep_separate_keys();
+        buttons(ui, |ui| {
+            if back(ui) {
+                self.continued = false;
+            }
+        });
+        match chosen {
+            Some(0) => _ = mac_keys::want(ui.ctx()),
+            Some(_) => self.keep_separate_keys(),
+            None => {}
         }
     }
 
@@ -448,11 +568,11 @@ impl Welcome {
         State::update(|s| s.welcomed = true);
     }
 
-    fn free_keys(&mut self, ui: &mut Ui, blocked: &Blocked) {
+    fn free_keys(&mut self, ui: &mut Ui, blocked: &Blocked, t: f32) {
+        self.top_picture(ui, "keys", include_bytes!("../../../assets/welcome/keys.png"), t);
         let now = if blocked.waiting { "ShotCraft takes them over as soon as they are off." } else { "macOS and ShotCraft both use them right now." };
-        self.header(ui, "Turn off Apple's screenshot keys", now);
-        ui.label(if blocked.by_screenshots() { "In Keyboard Shortcuts, click Screenshots and turn off these:" } else { mac_keys::TURN_OFF_OTHER });
-        ui.add_space(4.0);
+        heading(ui, "Turn off Apple's screenshot keys", now);
+        ui.add_space(18.0);
         boxed(ui, |ui| {
             for (i, (key, used)) in blocked.keys.iter().enumerate() {
                 if i > 0 {
@@ -461,71 +581,113 @@ impl Welcome {
                 key_state(ui, key.binding, key.what, *used);
             }
         });
+        hint(ui, if blocked.by_screenshots() { "In Keyboard Shortcuts, click Screenshots and turn them off there." } else { mac_keys::TURN_OFF_OTHER });
         if blocked.waiting {
-            info(ui, "You can close this window. ShotCraft keeps waiting for a day.");
+            hint(ui, "You can close this window. ShotCraft keeps waiting for a day.");
         }
-        let counted = self.keys_open();
-        footer(
-            ui,
-            |ui| step(ui, 2, counted),
-            |ui| {
-                if ui.add(primary("Open System Settings")).clicked() {
-                    mac_keys::open_settings();
+        buttons(ui, |ui| {
+            if blocked.waiting {
+                if back(ui) {
+                    mac_keys::forget();
                 }
-                if blocked.waiting {
-                    if ui.button("Use Separate Keys").clicked() {
-                        self.keep_separate_keys();
-                    }
-                } else {
-                    // Not the id of the other button, which could take this place during a click.
-                    ui.skip_ahead_auto_ids(1);
-                    self.not_now |= ui.button("Not Now").clicked();
-                }
-            },
-        );
+            } else {
+                // Not the id of the other button, which could take this place during a click.
+                ui.skip_ahead_auto_ids(1);
+                self.not_now |= pill(ui, "Not Now", false).clicked();
+            }
+            if pill(ui, "Open System Settings", true).clicked() {
+                mac_keys::open_settings();
+            }
+        });
     }
 
-    fn ready(&mut self, ui: &mut Ui) {
-        if on_wayland() {
-            self.header(ui, "ShotCraft is ready", "It runs in the background.");
-            wayland_banner(ui);
-        } else {
-            let keys = &self.settings.hotkeys.capture_area;
-            let registered = registered(keys);
-            let (title, now) = match registered {
-                None => ("Almost ready", "ShotCraft is setting up your shortcuts."),
-                Some(false) => ("ShotCraft is ready", "It runs in the background."),
-                Some(true) => ("ShotCraft is ready", "It waits in the background for your shortcuts."),
-            };
-            self.header(ui, title, now);
-            let hint = match registered {
-                _ if mac_keys::blocked(&self.settings.hotkeys).is_some_and(|blocked| blocked.has(keys)) => "macOS still uses these keys itself",
-                None => "One moment",
-                Some(false) => "These keys are not available. Choose others in Settings.",
-                Some(true) => "Press these keys, then drag across an area",
-            };
-            shortcut(ui, keys, hint);
+    fn ready(&mut self, ui: &mut Ui, t: f32) {
+        let keys = self.settings.hotkeys.clone();
+        let registered = registered(&keys.capture_area);
+        let works = registered == Some(true) || on_wayland();
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), PICTURE), Sense::hover());
+        // The same size and place as the drawn pictures, which bring their own shadow.
+        let tile = Rect::from_center_size(rect.center(), Vec2::splat(104.0 * egui::lerp(0.9..=1.0, t)));
+        let shadow = egui::Shadow { offset: [0, 8], blur: 18, spread: 0, color: Color32::from_rgba_unmultiplied(30, 34, 110, 90) };
+        ui.painter().add(shadow.as_shape(tile.shrink(4.0), 26));
+        self.picture(ui, "app-icon", theme::APP_ICON, rect, tile.width());
+        if works {
+            check_mark(ui, tile.right_bottom() - Vec2::splat(6.0), t);
         }
-        self.login.show(ui);
-        info(ui, WHERE_IS_IT);
-        footer(
-            ui,
-            |ui| {
-                if ui.link("All shortcuts").clicked() {
-                    share::spawn(["open-settings", "--tab", "shortcuts"]);
+        let (title, text) = match registered {
+            _ if on_wayland() => ("ShotCraft is running", "Open it again at any time to see this window."),
+            None => ("Almost ready", "ShotCraft is setting up your shortcuts."),
+            Some(false) => ("ShotCraft is running", "The keys for Area are not available. Choose others in Settings."),
+            _ if mac_keys::blocked(&keys).is_some_and(|blocked| blocked.has(&keys.capture_area)) => {
+                ("You're all set", "macOS still uses the keys for Area itself.")
+            }
+            Some(true) => ("You're all set", "Three keys worth knowing."),
+        };
+        heading(ui, title, text);
+        wayland_banner(ui);
+        group(ui, "", |rows| {
+            if !on_wayland() {
+                for (name, binding) in [("Area", &keys.capture_area), ("Whole screen", &keys.capture_fullscreen), ("All modes", &keys.all_in_one)] {
+                    rows.row(name, None, |ui| row_keys(ui, binding, name));
                 }
-            },
-            |ui| {
-                let take = ui.add(primary("Take a Screenshot")).clicked();
-                if take {
-                    self.try_it.set(true);
-                }
-                if ui.button("Done").clicked() || take {
-                    ui.ctx().send_viewport_cmd(ViewportCommand::Close);
-                }
-            },
-        );
+            }
+            self.login.row(rows);
+        });
+        if let Some(folder) = &self.folder {
+            hint(ui, &format!("Screenshots you save go to {folder}, as with the Mac's own tool."));
+        }
+        hint(ui, WHERE_IS_IT);
+        ui.add_space(4.0);
+        ui.vertical_centered(|ui| {
+            if ui.link("All shortcuts").clicked() {
+                share::spawn(["open-settings", "--tab", "shortcuts"]);
+            }
+        });
+        buttons(ui, |ui| {
+            let done = pill(ui, "Done", false).clicked();
+            let take = pill(ui, "Take a Screenshot", true).clicked();
+            if take {
+                self.try_it.set(true);
+            }
+            if done || take {
+                ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+            }
+        });
     }
+
+    /// The first screenshot, to see that it worked.
+    fn worked(&mut self, ui: &mut Ui, t: f32) {
+        if let Some(image) = self.shot.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            self.pictures.insert("shot", ui.ctx().load_texture("shot", image, egui::TextureOptions::LINEAR));
+        }
+        let Some(shot) = self.pictures.get("shot") else { return };
+        ui.add_space(14.0);
+        let (room, _) = ui.allocate_exact_size(vec2(ui.available_width(), SHOT.y), Sense::hover());
+        let size = shot.resolution_vec2() * (SHOT / shot.resolution_vec2()).min_elem().min(1.0) * egui::lerp(0.94..=1.0, t);
+        let rect = Rect::from_center_size(room.center(), size);
+        let shadow = egui::Shadow { offset: [0, 10], blur: 26, spread: 0, color: Color32::from_black_alpha(90) };
+        ui.painter().add(shadow.as_shape(rect, 10));
+        egui::Image::new(shot).corner_radius(10).alt_text("Your first screenshot").paint_at(ui, rect);
+        ui.painter().rect_stroke(rect, 10, ui.visuals().widgets.noninteractive.bg_stroke, StrokeKind::Outside);
+        check_mark(ui, rect.right_bottom() - Vec2::splat(4.0), t);
+        ui.add_space(18.0);
+        let place = if self.settings.show_quick_access { "in the corner of your screen, and in the history" } else { "in the history" };
+        heading(ui, "It works", &format!("Your screenshot is {place}."));
+        buttons(ui, |ui| {
+            if pill(ui, "Open History", false).clicked() {
+                share::spawn(["open-history"]);
+            }
+            if pill(ui, "Done", true).clicked() {
+                ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+            }
+        });
+    }
+}
+
+/// Small print in the middle, under what it is about.
+fn hint(ui: &mut Ui, text: &str) {
+    ui.add_space(6.0);
+    ui.vertical_centered(|ui| ui.label(RichText::new(text).size(12.5).color(ui.visuals().weak_text_color())));
 }
 
 impl eframe::App for Welcome {
@@ -542,14 +704,37 @@ impl eframe::App for Welcome {
         }
         self.login.poll(ctx);
         let page = self.page();
-        let frame = Frame::central_panel(&ctx.global_style()).inner_margin(Margin::same(24));
+        let kind = std::mem::discriminant(&page);
+        let now = ctx.input(|i| i.time);
+        if self.shown.is_none_or(|(shown, _)| shown != kind) {
+            self.shown = Some((kind, now));
+        }
+        let since = self.shown.map_or(now, |(_, since)| since);
+        // A page comes in softly. Without animations it is there at once.
+        let t = if ctx.global_style().animation_time > 0.0 { ((now - since) as f32 / 0.35).clamp(0.0, 1.0) } else { 1.0 };
+        if t < 1.0 {
+            ctx.request_repaint();
+        }
+        let t = easing::cubic_out(t);
+        let frame = Frame::central_panel(&ctx.global_style()).inner_margin(Margin { left: 40, right: 40, top: 34, bottom: 28 });
         egui::CentralPanel::default().frame(frame).show(root, |ui| {
-            // Another page can take this one's place during a click. With ids of its own, it does not get that click.
-            ui.push_id(std::mem::discriminant(&page), |ui| match page {
-                Page::Permission => self.permission(ui),
-                Page::ChooseKeys => self.choose_keys(ui),
-                Page::FreeKeys(blocked) => self.free_keys(ui, &blocked),
-                Page::Ready => self.ready(ui),
+            if cfg!(target_os = "macos") {
+                // The page covers the title bar, which moves the window.
+                let bar = Rect::from_min_size(ui.max_rect().left_top() - vec2(40.0, 34.0), vec2(SIZE.x, 34.0));
+                if ui.interact(bar, ui.scope_id().with("title bar"), Sense::drag()).drag_started() {
+                    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                }
+            }
+            ui.set_opacity(t);
+            ui.with_visual_transform(TSTransform::from_translation(vec2(0.0, 12.0 * (1.0 - t))), |ui| {
+                // Another page can take this one's place during a click. With ids of its own, it does not get that click.
+                ui.push_id(kind, |ui| match page {
+                    Page::Screen => self.screen(ui, t),
+                    Page::ChooseKeys => self.choose_keys(ui, t),
+                    Page::FreeKeys(blocked) => self.free_keys(ui, &blocked, t),
+                    Page::Ready => self.ready(ui, t),
+                    Page::Worked => self.worked(ui, t),
+                });
             });
         });
     }
@@ -562,20 +747,24 @@ mod tests {
     use crate::platform::stand_in;
     use crate::test_window::Window;
 
-    const READY: &str = "ShotCraft is ready";
+    const READY: &str = "You're all set";
 
-    /// The window as it opens now, on a system that lets ShotCraft record the screen.
+    /// The window as it opens now, on a system that lets ShotCraft record the screen, with the first page behind it.
     fn opened() -> Welcome {
         Welcome {
             settings: Settings::load(),
             settings_modified: Settings::modified(),
             allowed: Arc::new(AtomicBool::new(true)),
             welcomed: State::load().welcomed,
+            continued: true,
             been_there: false,
             not_now: false,
+            folder: None,
             login: StartAtLogin::new(std::thread::spawn(|| None)),
             try_it: Rc::default(),
-            icon: None,
+            shot: Arc::default(),
+            pictures: HashMap::new(),
+            shown: None,
         }
     }
 
@@ -595,6 +784,12 @@ mod tests {
         window.frame(&[]).iter().filter(|(shown, _)| shown == text).count()
     }
 
+    /// Whether a keycap with the symbol of this key shows.
+    #[cfg(target_os = "macos")]
+    fn shows_key(window: &mut Window<Welcome>, part: &str) -> bool {
+        printed(part).0.is_some_and(|symbol| window.shows(symbol))
+    }
+
     #[cfg(target_os = "macos")]
     fn use_the_mac_keys(settings: &mut Settings) {
         let keys = &mut settings.hotkeys;
@@ -607,12 +802,21 @@ mod tests {
     #[test]
     fn the_first_start_shows_a_shortcut_only_once_the_keys_are_chosen_and_work() {
         let Some(mut window) = window("the_first_start_shows_a_shortcut_only_once_the_keys_are_chosen_and_work", || ()) else { return };
+        const KEYS: &str = "Choose your screenshot keys";
+        window.app.continued = false;
         window.app.allowed.store(false, Ordering::Relaxed);
-        assert!(window.shows("Allow screen recording") && !window.shows("Choose your screenshot keys"));
+        assert!(window.shows("Let ShotCraft see your screen") && window.shows("Allow"));
+        window.click("Continue");
+        assert!(!window.shows(KEYS), "there is no way on without the permission");
         window.app.allowed.store(true, Ordering::Relaxed);
-        assert!(window.shows("Choose your screenshot keys") && !window.shows(READY));
+        assert!(window.shows(&format!("{}  Allowed", icon::CHECK_CIRCLE)) && !window.shows("Allow"));
+        window.click("Continue");
+        assert!(window.shows(KEYS) && !window.shows(READY));
+        window.click(icon::ARROW_LEFT);
+        assert!(window.shows("Let ShotCraft see your screen"));
+        window.click("Continue");
 
-        window.click("The Mac's own keys");
+        window.click("Use the Mac's Keys");
         assert_eq!(count(&mut window, "Still on"), 3);
         assert!(Settings::load() == Settings::default(), "macOS still has the keys");
         window.click("Open System Settings");
@@ -625,7 +829,7 @@ mod tests {
         window.frame(&[]);
         assert!(window.shows("Almost ready") && !window.shows(READY), "the tray process still has the old keys");
         tell("Shift+Super+Digit4", true);
-        assert!(window.shows(READY) && window.shows("shift") && window.shows("command") && window.shows("4"));
+        assert!(window.shows(READY) && shows_key(&mut window, "Shift") && shows_key(&mut window, "Super") && window.shows("4"));
         let mut expected = Settings::default();
         use_the_mac_keys(&mut expected);
         assert!(Settings::load() == expected);
@@ -636,21 +840,22 @@ mod tests {
     fn keys_that_macos_does_not_use_work_at_once() {
         let off = || stand_in::TURNED_OFF.set(&stand_in::ALL);
         let Some(mut window) = window("keys_that_macos_does_not_use_work_at_once", off) else { return };
-        window.click("The Mac's own keys");
+        window.click("Use the Mac's Keys");
         window.frame(&[]);
-        assert!(window.shows(READY) && window.shows("command"));
+        assert!(window.shows(READY) && shows_key(&mut window, "Super"));
     }
 
     #[cfg(target_os = "macos")]
     #[test]
     fn separate_keys_are_a_choice_for_good() {
         let Some(mut window) = window("separate_keys_are_a_choice_for_good", || ()) else { return };
-        window.click("The Mac's own keys");
+        window.click("Use the Mac's Keys");
+        window.click(icon::ARROW_LEFT);
         window.click("Use Separate Keys");
-        assert!(window.shows(READY) && window.shows("control") && window.shows("option"));
+        assert!(window.shows(READY) && shows_key(&mut window, "Control") && shows_key(&mut window, "Alt"));
         stand_in::TURNED_OFF.set(&stand_in::ALL); // for another reason
         window.frame(&[]);
-        assert!(window.shows("control") && Settings::load() == Settings::default());
+        assert!(shows_key(&mut window, "Control") && Settings::load() == Settings::default());
         window.app = opened();
         assert!(window.shows(READY), "a window that opens later does not ask again");
     }
@@ -660,8 +865,8 @@ mod tests {
     fn after_an_update_only_the_permission_is_missing() {
         let Some(mut window) = window("after_an_update_only_the_permission_is_missing", || State::update(|s| s.welcomed = true)) else { return };
         window.app.allowed.store(false, Ordering::Relaxed);
-        assert!(window.shows("Allow screen recording again"));
-        let up = window.mouse_down("Open System Settings");
+        assert!(window.shows("Let ShotCraft see your screen again"));
+        let up = window.mouse_down("Allow");
         window.app.allowed.store(true, Ordering::Relaxed);
         assert!(window.shows(READY));
         window.frame(&[up]);
@@ -679,9 +884,9 @@ mod tests {
         };
         assert_eq!((count(&mut window, "Off"), count(&mut window, "Still on")), (2, 1));
         window.click("Not Now");
-        assert!(window.shows(READY) && window.shows("macOS still uses these keys itself"));
+        assert!(window.shows(READY) && window.shows("macOS still uses the keys for Area itself."));
         stand_in::TURNED_OFF.set(&[28, 30]);
-        assert!(window.shows("Press these keys, then drag across an area"), "only another key is taken now");
+        assert!(window.shows("Three keys worth knowing."), "only another key is taken now");
         window.app = opened();
         assert!(!window.shows(READY), "the next window says it again");
         stand_in::TURNED_OFF.set(&stand_in::ALL);
@@ -694,7 +899,7 @@ mod tests {
         let change = || save(|s| s.hotkeys.capture_window = "Shift+Super+Digit4".into());
         let Some(mut window) = window("whoever_has_changed_a_shortcut_is_not_asked_for_keys", change) else { return };
         window.click("Not Now"); // macOS has these keys as well
-        assert!(window.shows(READY) && window.shows("option"));
+        assert!(window.shows(READY) && shows_key(&mut window, "Alt"));
     }
 
     #[cfg(target_os = "macos")]
@@ -702,9 +907,10 @@ mod tests {
     fn screen_readers_hear_which_keys_a_choice_is_about() {
         let Some(mut window) = window("screen_readers_hear_which_keys_a_choice_is_about", || ()) else { return };
         let said = window.spoken();
-        assert!(said.iter().any(|name| name.starts_with("The Mac's own keys, Shift Cmd 3, 4 and 5.")), "{said:?}");
-        assert!(said.iter().any(|name| name.starts_with("Separate keys, Ctrl Option 3, 4 and 5.")), "{said:?}");
-        window.click("The Mac's own keys");
+        assert!(said.iter().any(|name| name == "Shift Cmd 3, 4 and 5"), "{said:?}");
+        assert!(said.iter().any(|name| name == "Ctrl Option 3, 4 and 5"), "{said:?}");
+        assert!(said.iter().any(|name| name == "Back"), "{said:?}");
+        window.click("Use the Mac's Keys");
         let said = window.spoken();
         assert!(said.iter().any(|name| name == "Shift Cmd 4, Area: Still on"), "{said:?}");
     }
@@ -718,25 +924,39 @@ mod tests {
 
     #[test]
     fn a_shortcut_counts_only_once_the_tray_process_has_it() {
-        const PRESS: &str = "Press these keys, then drag across an area";
-        const UNAVAILABLE: &str = "These keys are not available. Choose others in Settings.";
-        const WAITS: &str = "It waits in the background for your shortcuts.";
+        const SETTING_UP: &str = "Almost ready";
+        const UNAVAILABLE: &str = "The keys for Area are not available. Choose others in Settings.";
         let Some(mut window) = window("a_shortcut_counts_only_once_the_tray_process_has_it", || State::update(|s| s.welcomed = true)) else { return };
-        assert!(window.shows(READY) && window.shows(PRESS), "an older tray process tells nothing");
+        assert!(window.shows(READY), "an older tray process tells nothing");
         tell("", false);
-        assert!(window.shows("Almost ready") && !window.shows(PRESS), "the tray process is just starting");
+        assert!(window.shows(SETTING_UP) && !window.shows(READY), "the tray process is just starting");
         tell(&Settings::default().hotkeys.capture_area, true);
-        assert!(window.shows(READY) && window.shows(PRESS));
+        assert!(window.shows(READY));
 
         save(|s| s.hotkeys.capture_area = "F9".into());
-        assert!(window.shows("Almost ready") && window.shows("F9"));
-        assert!(!window.shows(READY) && !window.shows(PRESS) && !window.shows(UNAVAILABLE));
+        assert!(window.shows(SETTING_UP) && window.shows("F9") && !window.shows(READY) && !window.shows(UNAVAILABLE));
         tell("F9", false);
         let at = window.frame(&[]).into_iter().find_map(|(text, at)| (text == UNAVAILABLE).then_some(at)).unwrap();
-        assert!(at.left() > 24.0 && at.right() < 436.0 && at.height() < 20.0, "it does not fit into one line: {at}");
-        assert!(!window.shows(PRESS) && !window.shows(WAITS), "perhaps no shortcut works");
+        assert!(at.left() > 40.0 && at.right() < 520.0 && at.height() < 24.0, "it does not fit into one line: {at}");
+        assert!(!window.shows(READY), "perhaps no shortcut works");
         tell("F9", true);
-        assert!(window.shows(READY) && window.shows(PRESS) && window.shows(WAITS));
+        assert!(window.shows(READY) && !window.shows(UNAVAILABLE));
+    }
+
+    #[test]
+    fn the_first_screenshot_shows_that_it_worked() {
+        use image::{Rgba, RgbaImage};
+        use shotcraft_engine::doc::model::Doc;
+        let Some(mut window) = window("the_first_screenshot_shows_that_it_worked", || State::update(|s| s.welcomed = true)) else { return };
+        assert!(window.shows(READY) && history::newest().is_none());
+        let id = history::add(&Doc::new(RgbaImage::from_pixel(900, 500, Rgba([200, 30, 30, 255]))), "test").unwrap().id;
+        assert_eq!(history::newest().as_ref(), Some(&id));
+        let picture = small(&id).unwrap();
+        assert_eq!(picture.resolution(), [840, 467], "twice the room it has in the window");
+        *window.app.shot.lock().unwrap() = Some(picture);
+        for _ in 0..2 {
+            assert!(window.shows("It works") && !window.shows(READY), "and it stays");
+        }
     }
 
     #[test]
@@ -747,13 +967,13 @@ mod tests {
         assert!(texts.iter().any(|(text, _)| text == READY) && texts.iter().any(|(text, _)| text == "BracketLeft"));
         for (text, at) in texts {
             // Letters may reach a fraction of a pixel out of their line.
-            assert!(at.left() > 23.0 && at.right() < 437.0, "{text} does not fit: {at}");
+            assert!(at.left() > 39.0 && at.right() < 521.0, "{text} does not fit: {at}");
         }
         let said = window.spoken();
-        assert!(said.iter().any(|text| text.starts_with("Capture Area shortcut: Ctrl ") && text.ends_with(" BracketLeft")), "{said:?}");
+        assert!(said.iter().any(|text| text.starts_with("Area shortcut: Ctrl ") && text.ends_with(" BracketLeft")), "{said:?}");
         save(|s| s.hotkeys.capture_area.clear());
         window.app = opened();
-        assert!(window.shows("Capture Area has no shortcut"));
+        assert!(window.shows("No shortcut"));
         window.click("Take a Screenshot");
         window.frame(&[]);
         assert!(window.app.try_it.get(), "another frame before the window closes must not call it off");
