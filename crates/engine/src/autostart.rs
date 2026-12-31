@@ -222,6 +222,43 @@ mod tests {
         assert_eq!(program(""), None);
     }
 
+    /// The configuration folder is the same for a whole process, so this runs itself again with one of its own.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_switch_adds_and_removes_the_entry() {
+        const CHILD: &str = "SHOTCRAFT_TEST_AUTOSTART";
+        if std::env::var_os(CHILD).is_none() {
+            let config = std::env::temp_dir().join(format!("shotcraft-autostart-{}", std::process::id()));
+            let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+            again.args(["--exact", "autostart::tests::the_switch_adds_and_removes_the_entry"]);
+            let out = again.env("XDG_CONFIG_HOME", &config).env_remove("SHOTCRAFT_HOME").env(CHILD, "1").output().unwrap();
+            std::fs::remove_dir_all(&config).ok();
+            let report = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && report.contains("1 passed"), "{report}");
+            return;
+        }
+        let path = dirs::config_dir().unwrap().join("autostart").join(format!("{}.desktop", crate::APP_ID));
+        let entry = || std::fs::read_to_string(&path).unwrap();
+        super::refresh().unwrap();
+        assert_eq!((super::is_on(), path.exists()), (Some(false), false), "off until the user turns it on");
+
+        super::set(true).unwrap();
+        assert_eq!(super::is_on(), Some(true));
+        let ours = entry();
+        assert_eq!(program(&ours).map(PathBuf::from), std::env::current_exe().ok());
+        std::fs::write(&path, desktop_entry("/gone/shotcraft", false)).unwrap();
+        super::refresh().unwrap();
+        assert_eq!(entry(), ours, "this program takes the place of one that is gone");
+        let other = desktop_entry("/bin/sh", false);
+        std::fs::write(&path, &other).unwrap();
+        super::refresh().unwrap();
+        assert_eq!(entry(), other, "one that is still there keeps it");
+
+        super::set(false).unwrap();
+        assert_eq!((super::is_on(), path.exists()), (Some(false), false));
+        super::set(false).unwrap(); // nothing left to remove
+    }
+
     #[test]
     fn a_command_on_windows_is_ours_if_it_is_only_a_program() {
         assert_eq!(only_program(r#""C:\Program Files\ShotCraft\shotcraft.exe""#), Some(r"C:\Program Files\ShotCraft\shotcraft.exe"));
