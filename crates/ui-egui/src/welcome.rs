@@ -492,11 +492,12 @@ impl Welcome {
         } else {
             let keys = &self.settings.hotkeys.capture_area;
             let registered = registered(keys);
-            if registered.is_some() {
-                self.header(ui, "ShotCraft is ready", "It waits in the background for your shortcuts.");
-            } else {
-                self.header(ui, "Almost ready", "ShotCraft is setting up your shortcuts.");
-            }
+            let (title, now) = match registered {
+                None => ("Almost ready", "ShotCraft is setting up your shortcuts."),
+                Some(false) => ("ShotCraft is ready", "It runs in the background."),
+                Some(true) => ("ShotCraft is ready", "It waits in the background for your shortcuts."),
+            };
+            self.header(ui, title, now);
             let hint = match registered {
                 _ if mac_keys::blocked(&self.settings.hotkeys).is_some_and(|blocked| blocked.has(keys)) => "macOS still uses these keys itself",
                 None => "One moment",
@@ -719,6 +720,7 @@ mod tests {
     fn a_shortcut_counts_only_once_the_tray_process_has_it() {
         const PRESS: &str = "Press these keys, then drag across an area";
         const UNAVAILABLE: &str = "These keys are not available. Choose others in Settings.";
+        const WAITS: &str = "It waits in the background for your shortcuts.";
         let Some(mut window) = window("a_shortcut_counts_only_once_the_tray_process_has_it", || State::update(|s| s.welcomed = true)) else { return };
         assert!(window.shows(READY) && window.shows(PRESS), "an older tray process tells nothing");
         tell("", false);
@@ -732,9 +734,9 @@ mod tests {
         tell("F9", false);
         let at = window.frame(&[]).into_iter().find_map(|(text, at)| (text == UNAVAILABLE).then_some(at)).unwrap();
         assert!(at.left() > 24.0 && at.right() < 436.0 && at.height() < 20.0, "it does not fit into one line: {at}");
-        assert!(!window.shows(PRESS));
+        assert!(!window.shows(PRESS) && !window.shows(WAITS), "perhaps no shortcut works");
         tell("F9", true);
-        assert!(window.shows(READY) && window.shows(PRESS));
+        assert!(window.shows(READY) && window.shows(PRESS) && window.shows(WAITS));
     }
 
     #[test]

@@ -132,16 +132,23 @@ impl Daemon {
             Ok(tray) => self.tray = Some(tray),
             Err(e) => eprintln!("tray icon unavailable ({e}); shortcuts still work"),
         }
-        match GlobalHotKeyManager::new() {
-            Ok(m) => self.manager = Some(m),
-            Err(e) => eprintln!("global shortcuts unavailable: {e}"),
-        }
+        self.connect();
         self.apply_hotkeys(&settings);
         if let Err(e) = autostart::refresh() {
             eprintln!("could not update the login item: {e}");
         }
         if welcome::goes_on() || !State::load().welcomed || !capture::screen_access() {
             share::spawn(["welcome"]);
+        }
+    }
+
+    /// Ask the system for global shortcuts, unless it has granted them already.
+    fn connect(&mut self) {
+        if self.manager.is_none() {
+            match GlobalHotKeyManager::new() {
+                Ok(m) => self.manager = Some(m),
+                Err(e) => share::warn("Shortcuts are unavailable", &e.to_string()),
+            }
         }
     }
 
@@ -179,6 +186,7 @@ impl Daemon {
         if mtime != self.settings_mtime {
             self.settings_mtime = mtime;
             let settings = Settings::load();
+            self.connect();
             self.apply_hotkeys(&settings);
             let menu = Self::build_menu(&settings);
             if let Some(tray) = &self.tray {
