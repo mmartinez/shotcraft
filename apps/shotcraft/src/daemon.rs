@@ -64,6 +64,7 @@ pub fn run() -> anyhow::Result<()> {
         // The user has opened ShotCraft again, perhaps because nothing shows that it is running.
         return welcome::run();
     }
+    welcome::tell("", false); // What the last one has told does not count any more.
     #[allow(unused_mut)]
     let mut builder = EventLoop::<UserEvent>::with_user_event();
     #[cfg(target_os = "macos")]
@@ -117,6 +118,7 @@ impl Daemon {
     }
 
     fn init(&mut self) {
+        self.settings_mtime = Settings::modified();
         let settings = Settings::load();
         let menu = Self::build_menu(&settings);
         let mut tray = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("ShotCraft");
@@ -132,7 +134,6 @@ impl Daemon {
             Err(e) => eprintln!("global shortcuts unavailable: {e}"),
         }
         self.apply_hotkeys(&settings);
-        self.settings_mtime = Settings::modified();
         if let Err(e) = autostart::refresh() {
             eprintln!("could not update the login item: {e}");
         }
@@ -165,6 +166,7 @@ impl Daemon {
         if !failed.is_empty() {
             share::warn("Some shortcuts are unavailable", &failed.join(", "));
         }
+        welcome::tell(&settings.hotkeys.capture_area, self.hotkey_cmds.values().any(|cmd| *cmd == "capture-area"));
     }
 
     fn reload_if_changed(&mut self) {
@@ -224,7 +226,7 @@ impl ApplicationHandler<UserEvent> for Daemon {
         if Instant::now() >= self.next_check {
             mac_keys::poll();
             self.reload_if_changed();
-            // Once macOS lets go of keys the user waits for, a window says that they work. That should be true soon.
+            // Somebody who has just turned macOS's shortcuts off is waiting for the keys.
             self.next_check = Instant::now() + Duration::from_millis(if mac_keys::wanted() { 500 } else { 2000 });
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_check));

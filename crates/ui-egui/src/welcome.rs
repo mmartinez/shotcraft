@@ -66,6 +66,26 @@ pub fn close() {
     let _ = std::fs::remove_file(current_window());
 }
 
+/// Whether the tray process has the keys of Capture Area, and which keys these are.
+fn capture_area_keys() -> PathBuf {
+    run_dir().join("capture-area")
+}
+
+/// For the tray process, whenever it has tried to register the shortcuts.
+pub fn tell(keys: &str, registered: bool) {
+    if let Err(e) = std::fs::write(capture_area_keys(), format!("{registered} {keys}")) {
+        eprintln!("could not tell the welcome window about the shortcuts: {e}");
+    }
+}
+
+/// Whether the tray process has registered these keys for Capture Area. `None` while it has not tried yet.
+fn registered(keys: &str) -> Option<bool> {
+    // One that started before an update to this version tells nothing.
+    let Ok(told) = std::fs::read_to_string(capture_area_keys()) else { return Some(true) };
+    let (registered, of) = told.split_once(' ')?;
+    (of == keys).then_some(registered == "true")
+}
+
 /// Exists once the window has asked for the permission, until the user closes it.
 fn unfinished() -> PathBuf {
     run_dir().join("permission")
@@ -470,10 +490,20 @@ impl Welcome {
             self.header(ui, "ShotCraft is ready", "It runs in the background.");
             wayland_banner(ui);
         } else {
-            self.header(ui, "ShotCraft is ready", "It waits in the background for your shortcuts.");
             let keys = &self.settings.hotkeys.capture_area;
-            let blocked = mac_keys::blocked(&self.settings.hotkeys).is_some_and(|blocked| blocked.has(keys));
-            shortcut(ui, keys, if blocked { "macOS still uses these keys itself" } else { "Press these keys, then drag across an area" });
+            let registered = registered(keys);
+            if registered.is_some() {
+                self.header(ui, "ShotCraft is ready", "It waits in the background for your shortcuts.");
+            } else {
+                self.header(ui, "Almost ready", "ShotCraft is setting up your shortcuts.");
+            }
+            let hint = match registered {
+                _ if mac_keys::blocked(&self.settings.hotkeys).is_some_and(|blocked| blocked.has(keys)) => "macOS still uses these keys itself",
+                None => "One moment",
+                Some(false) => "These keys are taken. Choose others in Settings.",
+                Some(true) => "Press these keys, then drag across an area",
+            };
+            shortcut(ui, keys, hint);
         }
         self.login.show(ui);
         info(ui, WHERE_IS_IT);
@@ -589,8 +619,11 @@ mod tests {
         stand_in::TURNED_OFF.set(&[28, 184]);
         assert_eq!((count(&mut window, "Off"), count(&mut window, "Still on")), (2, 1));
 
+        tell(&Settings::default().hotkeys.capture_area, true);
         stand_in::TURNED_OFF.set(&stand_in::ALL);
         window.frame(&[]);
+        assert!(window.shows("Almost ready") && !window.shows(READY), "the tray process still has the old keys");
+        tell("Shift+Super+Digit4", true);
         assert!(window.shows(READY) && window.shows("shift") && window.shows("command") && window.shows("4"));
         let mut expected = Settings::default();
         use_the_mac_keys(&mut expected);
@@ -680,6 +713,28 @@ mod tests {
     fn other_systems_need_no_setup() {
         let Some(mut window) = window("other_systems_need_no_setup", || ()) else { return };
         assert!(window.shows(READY) && window.shows("Alt") && window.shows("Shift") && window.shows("4"));
+    }
+
+    #[test]
+    fn a_shortcut_counts_only_once_the_tray_process_has_it() {
+        const PRESS: &str = "Press these keys, then drag across an area";
+        const TAKEN: &str = "These keys are taken. Choose others in Settings.";
+        let Some(mut window) = window("a_shortcut_counts_only_once_the_tray_process_has_it", || State::update(|s| s.welcomed = true)) else { return };
+        assert!(window.shows(READY) && window.shows(PRESS), "an older tray process tells nothing");
+        tell("", false);
+        assert!(window.shows("Almost ready") && !window.shows(PRESS), "the tray process is just starting");
+        tell(&Settings::default().hotkeys.capture_area, true);
+        assert!(window.shows(READY) && window.shows(PRESS));
+
+        save(|s| s.hotkeys.capture_area = "F9".into());
+        assert!(window.shows("Almost ready") && window.shows("F9"));
+        assert!(!window.shows(READY) && !window.shows(PRESS) && !window.shows(TAKEN));
+        tell("F9", false);
+        let at = window.frame(&[]).into_iter().find_map(|(text, at)| (text == TAKEN).then_some(at)).unwrap();
+        assert!(at.left() > 24.0 && at.right() < 436.0 && at.height() < 20.0, "it does not fit into one line: {at}");
+        assert!(!window.shows(PRESS));
+        tell("F9", true);
+        assert!(window.shows(READY) && window.shows(PRESS));
     }
 
     #[test]
