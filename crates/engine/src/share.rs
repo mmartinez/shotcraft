@@ -28,6 +28,28 @@ pub(crate) fn installed_path(exe: PathBuf) -> PathBuf {
     }
 }
 
+/// Makes an AppImage unpack itself, for systems without FUSE.
+pub(crate) const UNPACK: &str = "--appimage-extract-and-run";
+
+/// The program that others can start later, also after an update, and whether it needs `UNPACK`.
+pub(crate) fn lasting_program() -> Result<(PathBuf, bool)> {
+    let var = |name| std::env::var_os(name).map(PathBuf::from);
+    Ok(start_command(installed_path(std::env::current_exe()?), var("APPDIR"), var("APPIMAGE")))
+}
+
+/// The program to start, and whether it is an AppImage that has to unpack itself. An AppImage runs from a
+/// temporary `$APPDIR` that is gone at the next login, so it is the file itself that has to start. Another app's
+/// AppImage may have started us, so the variables count only when we run from that folder.
+fn start_command(exe: PathBuf, appdir: Option<PathBuf>, appimage: Option<PathBuf>) -> (PathBuf, bool) {
+    match (appdir, appimage) {
+        (Some(dir), Some(file)) if exe.starts_with(&dir) => {
+            let unpacked = dir.file_name().is_some_and(|name| name.to_string_lossy().starts_with("appimage_extracted_"));
+            (file, unpacked)
+        }
+        _ => (exe, false),
+    }
+}
+
 /// Start a child without waiting for it. It gets none of our standard streams: a child that outlives us
 /// (the clipboard owner, a window) would otherwise hold the caller's pipes open, and a caller reading
 /// them (an MCP host, `shotcraft … 2>&1 | cat`) would wait until that child exits.
@@ -123,7 +145,7 @@ pub fn warn(title: &str, body: &str) {
     launch(this_app().args(["notify", "--warning", "--title", title]).env(NOTIFY_BODY_ENV, body));
 }
 
-fn nanos() -> u128 {
+pub(crate) fn nanos() -> u128 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default()
 }
 
@@ -505,6 +527,20 @@ mod tests {
         assert_eq!(installed_path(replaced), expected);
         let current = PathBuf::from("/opt/shot craft/shotcraft");
         assert_eq!(installed_path(current.clone()), current);
+    }
+
+    #[test]
+    fn an_appimage_starts_its_file_not_the_unpacked_folder() {
+        let start = |exe: &str, appdir: Option<&str>, appimage: Option<&str>| {
+            let (program, unpack) = start_command(exe.into(), appdir.map(PathBuf::from), appimage.map(PathBuf::from));
+            (program.to_string_lossy().into_owned(), unpack)
+        };
+        let image = Some("/home/me/ShotCraft.AppImage");
+        assert_eq!(start("/tmp/.mount_Sho/usr/bin/shotcraft", Some("/tmp/.mount_Sho"), image), ("/home/me/ShotCraft.AppImage".into(), false));
+        let unpacked = "/tmp/appimage_extracted_0a1b";
+        assert_eq!(start(&format!("{unpacked}/usr/bin/shotcraft"), Some(unpacked), image), ("/home/me/ShotCraft.AppImage".into(), true));
+        assert_eq!(start("/usr/bin/shotcraft", None, None), ("/usr/bin/shotcraft".into(), false));
+        assert_eq!(start("/usr/bin/shotcraft", Some("/tmp/.mount_Ter"), Some("/home/me/Terminal.AppImage")), ("/usr/bin/shotcraft".into(), false));
     }
 
     #[test]

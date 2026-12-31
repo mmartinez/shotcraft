@@ -20,6 +20,7 @@ The UI is egui/eframe; there is no webview.
 | Text recognition | On-device OCR (ocrs); QR codes are read first |
 | Pin screenshots | Always-on-top image with zoom, opacity (1 to 0 keys) and arrow-key nudging |
 | Capture history | One month of captures with filters, restore, copy, save, annotate and pin |
+| Screenshots for AI agents | Connect Claude Code, Codex or Cursor with one click in Settings, Agents; they can then capture, read text and hand pictures back to you |
 | Upload and share a link | Multipart POST to an endpoint you configure; the link from the response is copied |
 
 Not covered: hosted cloud sharing with comment threads, screen recording, and hiding desktop icons.
@@ -40,7 +41,7 @@ Running `shotcraft` with no subcommand starts the tray daemon with global shortc
 | `capture-text` | `--filepath --x --y --width --height --display --linebreaks true\|false` |
 | `pin`, `open-annotate`, `add-quick-access-overlay` | `--filepath` |
 | `open-from-clipboard`, `open-history`, `restore-recently-closed` | |
-| `open-settings` | `--tab general\|shortcuts\|quickaccess\|screenshots\|cloud\|advanced\|about` |
+| `open-settings` | `--tab general\|shortcuts\|quickaccess\|screenshots\|cloud\|agents\|advanced\|about` |
 | `mcp` | Serves AI agents over stdin and stdout, see below |
 
 Coordinates are pixels of the chosen display with the origin at its top-left corner.
@@ -48,25 +49,26 @@ Coordinates are pixels of the chosen display with the origin at its top-left cor
 
 ## Use with AI agents
 
-`shotcraft mcp` speaks the [Model Context Protocol](https://modelcontextprotocol.io), so an agent such as Claude Code, Codex or Cursor can capture the screen, read text and hand captures back to you.
-Register it with your agent:
+Open Settings, Agents, and choose Connect next to your agent.
+It can then capture the screen, read text and hand captures back to you.
+The page lists Claude Code, Codex and Cursor (now called Grok Build) if they are on your computer.
+Start a new session in Claude Code or Codex afterwards; Cursor asks you to confirm.
+Disconnect undoes it.
+For any other agent that speaks the [Model Context Protocol](https://modelcontextprotocol.io), choose Copy Setup and paste the JSON where the agent lists its MCP servers.
+
+To do it by hand, give the agent the full path of ShotCraft, because most installs do not put `shotcraft` on the `PATH`.
+On a Mac that is `/Applications/ShotCraft.app/Contents/MacOS/shotcraft`, after the Linux packages `/usr/bin/shotcraft`; for an AppImage it is the file itself, and on Windows the path of `shotcraft.exe`.
 
 ```sh
-claude mcp add shotcraft -- shotcraft mcp
-```
-
-```toml
-# ~/.codex/config.toml
-[mcp_servers.shotcraft]
-command = "shotcraft"
-args = ["mcp"]
+claude mcp add --scope user shotcraft -- /Applications/ShotCraft.app/Contents/MacOS/shotcraft mcp
+codex mcp add shotcraft -- /Applications/ShotCraft.app/Contents/MacOS/shotcraft mcp
 ```
 
 ```json
-{ "mcpServers": { "shotcraft": { "command": "shotcraft", "args": ["mcp"] } } }
+{ "mcpServers": { "shotcraft": { "command": "/Applications/ShotCraft.app/Contents/MacOS/shotcraft", "args": ["mcp"] } } }
 ```
 
-The JSON form goes in `.mcp.json` (Claude Code), `.cursor/mcp.json` (Cursor) or your agent's equivalent.
+The JSON form goes in `~/.cursor/mcp.json` (Cursor) or your agent's equivalent.
 
 | Tool | What it does |
 |---|---|
@@ -144,7 +146,7 @@ The launcher's right-click menu offers the capture modes directly.
 
 ```text
 crates/doc        document model, tiny-skia rendering, pixel effects, scrolling-capture stitching (no UI, no I/O layout)
-crates/engine     screen capture, settings and state, history, OCR, clipboard, save, upload, launching modes, agent operations
+crates/engine     screen capture, settings and state, history, OCR, clipboard, save, upload, launching modes, agent operations, connecting agents
 crates/ui-egui    every window: overlay, editor, Quick Access, pin, scrolling capture, history, settings, toasts
 apps/shotcraft    the binary: CLI, tray daemon and MCP server
 assets/app-icon   the app icon (SVG master and generated theme PNGs)

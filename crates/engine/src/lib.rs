@@ -1,7 +1,8 @@
-//! Everything below the UI: screen capture, settings and state, capture history, OCR, and
-//! sharing (clipboard, save, upload, launching other modes). No UI toolkit or dialogs here.
+//! Everything below the UI: screen capture, settings and state, capture history, OCR, sharing
+//! (clipboard, save, upload, launching other modes), and connecting agents. No UI toolkit or dialogs here.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+pub mod agents;
 pub mod autostart;
 pub mod capture;
 pub mod config;
@@ -41,6 +42,8 @@ pub enum Error {
     #[cfg(not(target_os = "linux"))]
     #[error("look for ShotCraft under login items in your system's settings ({0})")]
     LoginItem(#[from] auto_launch::Error),
+    #[error(transparent)]
+    Agent(#[from] agents::Problem),
     #[error("clipboard: {0}")]
     Clipboard(#[from] arboard::Error),
     #[error("network: {0}")]
