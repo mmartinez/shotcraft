@@ -48,6 +48,7 @@ pub fn open_screen_recording_settings() -> bool {
 }
 
 /// Open the list of the shortcuts macOS uses itself, where the user turns off those for screenshots; whether that worked.
+#[cfg(not(test))]
 pub fn open_keyboard_shortcuts_settings() -> bool {
     open_system_settings("x-apple.systempreferences:com.apple.preference.keyboard?Shortcuts")
 }
@@ -65,7 +66,7 @@ pub struct SystemShortcut {
 }
 
 /// The system shortcuts that were changed at some point, as they are now; macOS does not store the others.
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(test)))]
 pub fn changed_system_shortcuts() -> Vec<SystemShortcut> {
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
@@ -101,7 +102,7 @@ pub fn changed_system_shortcuts() -> Vec<SystemShortcut> {
     ids.into_iter().zip(shortcuts).filter_map(shortcut).collect()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", test)))]
 pub fn changed_system_shortcuts() -> Vec<SystemShortcut> {
     Vec::new()
 }
@@ -119,4 +120,32 @@ pub fn menu_bar_only() -> Option<eframe::EventLoopBuilderHook> {
 #[cfg(not(target_os = "macos"))]
 pub fn menu_bar_only() -> Option<eframe::EventLoopBuilderHook> {
     None
+}
+
+#[cfg(test)]
+pub use stand_in::{changed_system_shortcuts, open_keyboard_shortcuts_settings};
+
+/// Stands in for the macOS settings in tests, which must not depend on the user's own.
+#[cfg(test)]
+pub mod stand_in {
+    use std::cell::Cell;
+
+    use super::SystemShortcut;
+
+    thread_local! {
+        /// Whether the user has turned off the shortcuts with Shift+Cmd+3, 4 and 5.
+        pub static TURNED_OFF: Cell<bool> = const { Cell::new(false) };
+        /// How often the list of shortcuts was opened.
+        pub static OPENED: Cell<u32> = const { Cell::new(0) };
+    }
+
+    pub fn changed_system_shortcuts() -> Vec<SystemShortcut> {
+        let off: &[i64] = if TURNED_OFF.get() { &[28, 30, 184] } else { &[] };
+        off.iter().map(|&id| SystemShortcut { id, enabled: false, keys: None }).collect()
+    }
+
+    pub fn open_keyboard_shortcuts_settings() -> bool {
+        OPENED.set(OPENED.get() + 1);
+        true
+    }
 }

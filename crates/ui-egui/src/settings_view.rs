@@ -504,17 +504,9 @@ impl SettingsApp {
         });
     }
 
-    /// Ends recording with a shortcut. A change calls off the request for the Mac's keys.
-    fn record(&mut self, row: usize, keys: String) {
-        self.recording = None;
-        let shortcuts = self.settings.hotkeys.entries_mut();
-        if *shortcuts[row].2 != keys {
-            *shortcuts[row].2 = keys;
-            mac_keys::forget();
-        }
-    }
-
     fn shortcuts(&mut self, ui: &mut Ui) {
+        let before = self.settings.hotkeys.clone();
+        let waiting = mac_keys::wanted();
         wayland_banner(ui);
         if let Some(row) = self.recording {
             let captured = ui.ctx().input(|i| {
@@ -526,10 +518,14 @@ impl SettingsApp {
             if let Some((key, mods)) = captured {
                 match key {
                     Key::Escape => self.recording = None,
-                    Key::Backspace => self.record(row, String::new()),
+                    Key::Backspace => {
+                        *self.settings.hotkeys.entries_mut()[row].2 = String::new();
+                        self.recording = None;
+                    }
                     _ => {
                         if let Some(b) = binding(mods, key) {
-                            self.record(row, b);
+                            *self.settings.hotkeys.entries_mut()[row].2 = b;
+                            self.recording = None;
                             self.shortcut_error = None;
                         } else {
                             self.shortcut_error = Some("Use at least one modifier: Ctrl, Alt, Shift or Super.".into());
@@ -559,7 +555,6 @@ impl SettingsApp {
                         ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
                     } else if ui.add_sized([24.0, 24.0], egui::Button::new(icon::X).frame(false)).on_hover_text("Remove shortcut").clicked() {
                         key.clear();
-                        mac_keys::forget();
                     }
                     let response = if recording == Some(row) {
                         ui.add(
@@ -587,6 +582,10 @@ impl SettingsApp {
         for e in errors.iter().chain(self.shortcut_error.iter()) {
             ui.add_space(4.0);
             ui.colored_label(ui.visuals().error_fg_color, e);
+        }
+        // A click on Use These Keys in this same frame still counts.
+        if waiting && self.settings.hotkeys != before {
+            mac_keys::forget();
         }
     }
 
@@ -753,6 +752,8 @@ impl eframe::App for SettingsApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
+    use crate::platform::stand_in;
 
     #[test]
     fn recorded_bindings_parse_as_global_hotkeys() {
@@ -825,6 +826,142 @@ mod tests {
         app.settings.save_dir = "/tmp".into(); // another choice
         app.follow(at(1), || disk.clone());
         assert_eq!((app.settings.save_dir.as_path(), app.settings.timer_seconds), (std::path::Path::new("/tmp"), 9));
+    }
+
+    /// The Settings window without a screen. A test finds things by their text and clicks there.
+    struct Window {
+        ctx: egui::Context,
+        app: SettingsApp,
+    }
+
+    impl Window {
+        /// A window that saves needs a home of its own, and the home is the same for a whole process. So the test runs
+        /// itself again in another one, and gets `None` in the first.
+        fn open(test: &str) -> Option<Self> {
+            const CHILD: &str = "SHOTCRAFT_TEST_WINDOW";
+            if std::env::var_os(CHILD).is_none() {
+                let home = std::env::temp_dir().join(format!("shotcraft-{test}-{}", std::process::id()));
+                let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+                again.args(["--exact", &format!("settings_view::tests::{test}")]).env("SHOTCRAFT_HOME", &home).env(CHILD, "1");
+                let out = again.output().unwrap();
+                std::fs::remove_dir_all(&home).ok();
+                let report = String::from_utf8_lossy(&out.stdout);
+                assert!(out.status.success() && report.contains("1 passed"), "{report}");
+                return None;
+            }
+            std::fs::create_dir_all(run_dir()).unwrap();
+            let ctx = egui::Context::default();
+            theme::setup(&ctx);
+            Some(Self { ctx, app: SettingsApp { tab: Tab::Shortcuts, ..app() } })
+        }
+
+        /// One frame. Returns the texts it shows and where they are.
+        fn frame(&mut self, events: &[egui::Event]) -> Vec<(String, egui::Pos2)> {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(780.0, 632.0));
+            let input = egui::RawInput { screen_rect: Some(screen), events: events.to_vec(), ..Default::default() };
+            let mut out = self.ctx.run_ui(input, |ui| eframe::App::ui(&mut self.app, ui, &mut eframe::Frame::_new_kittest()));
+            out.textures_delta.clear();
+            let text = |shape| if let egui::Shape::Text(text) = shape { Some(text) } else { None };
+            out.shapes.into_iter().filter_map(|s| text(s.shape)).map(|t| (t.galley.text().to_owned(), t.visual_bounding_rect().center())).collect()
+        }
+
+        fn find(&mut self, text: &str) -> Option<egui::Pos2> {
+            self.frame(&[]).into_iter().find_map(|(shown, at)| (shown == text).then_some(at))
+        }
+
+        /// Presses the mouse button on a text. Returns the event that releases it.
+        fn mouse_down(&mut self, text: &str) -> egui::Event {
+            let pos = self.find(text).unwrap_or_else(|| panic!("{text} is not there"));
+            let mouse = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            self.frame(&[mouse(true)]);
+            mouse(false)
+        }
+
+        fn click(&mut self, text: &str) {
+            let up = self.mouse_down(text);
+            self.frame(&[up]);
+        }
+    }
+
+    fn press(key: Key) -> egui::Event {
+        egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }
+    }
+
+    #[test]
+    fn a_window_saves_until_a_newer_one_opens() {
+        let Some(mut window) = Window::open("a_window_saves_until_a_newer_one_opens") else { return };
+        window.click("Record shortcut"); // the first one is for Self-Timer
+        window.frame(&[press(Key::F9)]);
+        assert_eq!(Settings::load().hotkeys.self_timer, "F9");
+        std::fs::write(current_window(), "1").unwrap();
+        window.click("F9");
+        window.frame(&[press(Key::F10)]);
+        assert_eq!(window.app.settings.hotkeys.self_timer, "F10");
+        assert_eq!(Settings::load().hotkeys.self_timer, "F9");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_mac_keys_wait_for_macos_to_let_go() {
+        let Some(mut window) = Window::open("the_mac_keys_wait_for_macos_to_let_go") else { return };
+        let saved = || {
+            let keys = Settings::load().hotkeys;
+            [keys.capture_fullscreen, keys.capture_area, keys.all_in_one, keys.capture_window]
+        };
+        let before = saved();
+        window.click("Use These Keys");
+        assert_eq!(stand_in::OPENED.get(), 1);
+        assert!(window.find("macOS still uses them").is_some());
+        assert_eq!(saved(), before);
+        stand_in::TURNED_OFF.set(true);
+        assert!(window.find("In use").is_some());
+        assert_eq!(saved(), ["Shift+Super+Digit3", "Shift+Super+Digit4", "Shift+Super+Digit5", &before[3]]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_mac_keys_wait_for_a_day_at_most() {
+        let Some(mut window) = Window::open("the_mac_keys_wait_for_a_day_at_most") else { return };
+        window.click("Use These Keys");
+        let request = std::fs::File::options().write(true).open(run_dir().join("mac-keys")).unwrap();
+        let hours_ago = |hours| request.set_modified(SystemTime::now() - Duration::from_hours(hours)).unwrap();
+        hours_ago(23);
+        assert!(window.find("Open Keyboard Settings").is_some());
+        hours_ago(25);
+        stand_in::TURNED_OFF.set(true);
+        assert!(window.find("Use These Keys").is_some());
+        assert!(Settings::load().hotkeys == Settings::default().hotkeys);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_new_shortcut_calls_off_only_an_earlier_request_for_the_mac_keys() {
+        const OFFER: &str = "Use These Keys";
+        const WAITING: &str = "Open Keyboard Settings"; // in the place of the offer
+        let Some(mut window) = Window::open("a_new_shortcut_calls_off_only_an_earlier_request_for_the_mac_keys") else { return };
+
+        window.click("6"); // to record another one for Capture Window
+        let up = window.mouse_down(OFFER);
+        window.frame(&[press(Key::F9), up]);
+        assert!(window.find(WAITING).is_some(), "the click counts, although it came with a new shortcut");
+
+        window.click("F9");
+        window.frame(&[press(Key::F9)]);
+        assert!(window.find(WAITING).is_some(), "the same shortcut again changes nothing");
+
+        window.click("F9");
+        let up = window.mouse_down(WAITING);
+        window.frame(&[press(Key::F10), up]);
+        assert!(window.find(OFFER).is_some(), "a click on one button must not reach the other");
+        assert_eq!(stand_in::OPENED.get(), 2, "it still opens the settings");
+
+        window.click(OFFER);
+        window.click("F10");
+        let up = window.mouse_down(WAITING);
+        window.frame(&[press(Key::F11)]);
+        window.frame(&[up]);
+        assert!(window.find(OFFER).is_some(), "nor if the buttons change places during the click");
+        assert_eq!(Settings::load().hotkeys.capture_window, "F11");
     }
 
     #[test]

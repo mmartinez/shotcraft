@@ -46,7 +46,7 @@ fn wanted_file() -> PathBuf {
 
 /// Whether the user has clicked the button within the last day. Whoever has not turned macOS's shortcuts off by then has
 /// given up, and does not expect ShotCraft to change its own weeks later.
-fn wanted() -> bool {
+pub(crate) fn wanted() -> bool {
     let clicked = std::fs::metadata(wanted_file()).and_then(|file| file.modified());
     clicked.is_ok_and(|at| at.elapsed().is_ok_and(|age| age < Duration::from_hours(24)))
 }
@@ -126,6 +126,8 @@ pub(crate) fn row(rows: &mut Rows<'_>, hotkeys: &Hotkeys) -> Option<&'static str
     let help = if blocked { "macOS still uses them" } else { "The keys you know from the Mac" };
     rows.row("Shift+Cmd+3, 4 and 5", Some(help), |ui| {
         if blocked {
+            // The other button can take this place during a click. With an id of its own, it does not get that click.
+            ui.skip_ahead_auto_ids(1);
             if ui.button("Open Keyboard Settings").clicked() {
                 open_settings();
             }
