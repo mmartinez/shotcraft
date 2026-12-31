@@ -247,7 +247,7 @@ pub(crate) fn wayland_banner(ui: &mut Ui) {
             ui,
             icon::INFO,
             theme::ACCENT,
-            "These shortcuts need an X11 session. On Wayland, bind your desktop's own shortcuts to commands such as shotcraft capture-area.",
+            "ShotCraft's shortcuts need an X11 session. On Wayland, bind your desktop's own shortcuts to commands such as shotcraft capture-area.",
         );
     }
 }

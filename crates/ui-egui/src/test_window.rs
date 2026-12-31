@@ -30,17 +30,29 @@ impl<A: eframe::App> Window<A> {
         std::fs::create_dir_all(run_dir()).unwrap();
         let ctx = egui::Context::default();
         theme::setup(&ctx);
+        ctx.enable_accesskit();
         Some(Self { app: app(), ctx, size })
     }
 
-    /// One frame. Returns the texts it shows and where they are.
-    pub fn frame(&mut self, events: &[Event]) -> Vec<(String, egui::Rect)> {
+    fn run(&mut self, events: &[Event]) -> egui::FullOutput {
         let screen = egui::Rect::from_min_size(Pos2::ZERO, self.size);
         let input = egui::RawInput { screen_rect: Some(screen), events: events.to_vec(), ..Default::default() };
         let mut out = self.ctx.run_ui(input, |ui| self.app.ui(ui, &mut eframe::Frame::_new_kittest()));
         out.textures_delta.clear();
+        out
+    }
+
+    /// One frame. Returns the texts it shows and where they are.
+    pub fn frame(&mut self, events: &[Event]) -> Vec<(String, egui::Rect)> {
         let text = |shape| if let egui::Shape::Text(text) = shape { Some(text) } else { None };
-        out.shapes.into_iter().filter_map(|s| text(s.shape)).map(|t| (t.galley.text().to_owned(), t.visual_bounding_rect())).collect()
+        let shapes = self.run(events).shapes.into_iter();
+        shapes.filter_map(|s| text(s.shape)).map(|t| (t.galley.text().to_owned(), t.visual_bounding_rect())).collect()
+    }
+
+    /// What a screen reader finds in the window: the names of controls, and texts.
+    pub fn spoken(&mut self) -> Vec<String> {
+        let nodes = self.run(&[]).platform_output.accesskit_update.unwrap().nodes;
+        nodes.iter().filter_map(|(_, node)| node.label().or(node.value()).map(str::to_owned)).collect()
     }
 
     pub fn find(&mut self, text: &str) -> Option<Pos2> {

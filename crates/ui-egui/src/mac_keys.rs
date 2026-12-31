@@ -48,7 +48,7 @@ fn wanted_file() -> PathBuf {
 
 /// Whether the user has clicked the button within the last day. Whoever has not turned macOS's shortcuts off by then has
 /// given up, and does not expect ShotCraft to change its own weeks later.
-pub(crate) fn wanted() -> bool {
+pub fn wanted() -> bool {
     let clicked = std::fs::metadata(wanted_file()).and_then(|file| file.modified());
     clicked.is_ok_and(|at| at.elapsed().is_ok_and(|age| age < Duration::from_hours(24)))
 }
@@ -87,14 +87,27 @@ fn same(a: &str, b: &str) -> bool {
     matches!((HotKey::from_str(a), HotKey::from_str(b)), (Ok(a), Ok(b)) if a == b)
 }
 
+/// What macOS does with a key.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MacUse {
+    Nothing,
+    /// One of the shortcuts under Screenshots in the macOS settings.
+    Screenshots,
+    Other,
+}
+
 /// macOS answers keys that ShotCraft uses or waits for.
 pub(crate) struct Blocked {
-    /// These keys, and whether macOS still answers them.
-    pub(crate) keys: Vec<(&'static Key, bool)>,
+    pub(crate) keys: Vec<(&'static Key, MacUse)>,
     /// ShotCraft takes the keys over once they are free. If not, it uses them already.
     pub(crate) waiting: bool,
-    /// None of the shortcuts in the way is one of those for screenshots.
-    pub(crate) elsewhere: bool,
+}
+
+impl Blocked {
+    /// Whether a shortcut under Screenshots is in the way. If not, it is another one.
+    pub(crate) fn by_screenshots(&self) -> bool {
+        self.keys.iter().any(|(_, used)| *used == MacUse::Screenshots)
+    }
 }
 
 pub(crate) fn blocked(hotkeys: &Hotkeys) -> Option<Blocked> {
@@ -102,18 +115,15 @@ pub(crate) fn blocked(hotkeys: &Hotkeys) -> Option<Blocked> {
         return None;
     }
     let (set, taken) = (hotkeys.entries(), taken(&platform::changed_system_shortcuts()));
-    let by = |key: &Key| taken.iter().find(|(other, _)| other.macos == key.macos).map(|(_, by)| *by);
     let waiting = !taken.is_empty() && wanted();
-    let keys: Vec<_> = KEYS.iter().filter(|key| waiting || set.iter().any(|(_, keys)| same(keys, key.binding))).collect();
-    let elsewhere = keys.iter().filter_map(|key| by(key)).all(|by| !SCREENSHOTS.contains(&by));
-    let keys: Vec<_> = keys.into_iter().map(|key| (key, by(key).is_some())).collect();
-    keys.iter().any(|(_, on)| *on).then_some(Blocked { keys, waiting, elsewhere })
-}
-
-/// Whether the three commands have the keys they come with, so that the user may not have chosen any.
-pub(crate) fn undecided(hotkeys: &Hotkeys) -> bool {
-    let keys = |hotkeys: &Hotkeys| [&hotkeys.capture_fullscreen, &hotkeys.capture_area, &hotkeys.all_in_one].map(String::clone);
-    cfg!(target_os = "macos") && keys(hotkeys) == keys(&Hotkeys::default())
+    let used = |key: &Key| match taken.iter().find(|(other, _)| other.macos == key.macos) {
+        None => MacUse::Nothing,
+        Some((_, by)) if SCREENSHOTS.contains(by) => MacUse::Screenshots,
+        Some(_) => MacUse::Other,
+    };
+    let ours = |key: &&Key| waiting || set.iter().any(|(_, keys)| same(keys, key.binding));
+    let keys: Vec<_> = KEYS.iter().filter(ours).map(|key| (key, used(key))).collect();
+    keys.iter().any(|(_, used)| *used != MacUse::Nothing).then_some(Blocked { keys, waiting })
 }
 
 fn in_use(hotkeys: &Hotkeys) -> bool {
@@ -169,10 +179,10 @@ pub(crate) fn row(rows: &mut Rows<'_>, hotkeys: &Hotkeys) -> Option<&'static str
             open_settings();
         }
     });
-    blocked.map(|blocked| match (blocked.elsewhere, blocked.waiting) {
-        (true, _) => TURN_OFF_OTHER,
-        (false, true) => TURN_OFF_AND_WAIT,
-        (false, false) => TURN_OFF,
+    blocked.map(|blocked| match (blocked.by_screenshots(), blocked.waiting) {
+        (false, _) => TURN_OFF_OTHER,
+        (true, true) => TURN_OFF_AND_WAIT,
+        (true, false) => TURN_OFF,
     })
 }
 

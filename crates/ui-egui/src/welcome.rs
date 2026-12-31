@@ -15,10 +15,10 @@ use egui::{
 };
 use egui_phosphor::regular as icon;
 
-use shotcraft_engine::config::{Settings, State, run_dir};
+use shotcraft_engine::config::{Hotkeys, Settings, State, run_dir};
 use shotcraft_engine::{capture, share};
 
-use crate::mac_keys::{self, Blocked};
+use crate::mac_keys::{self, Blocked, MacUse};
 use crate::settings_view::{StartAtLogin, boxed, info, key_label, medium, on_wayland, wayland_banner};
 use crate::{platform, theme};
 
@@ -48,6 +48,8 @@ struct Welcome {
     welcomed: bool,
     /// The user has gone to the privacy settings from here.
     been_there: bool,
+    /// The user does not want to turn off keys that macOS took back right now.
+    not_now: bool,
     login: StartAtLogin,
     try_it: Rc<Cell<bool>>,
     icon: Option<TextureHandle>,
@@ -59,25 +61,26 @@ fn current_window() -> PathBuf {
     run_dir().join("welcome")
 }
 
-fn is_current() -> bool {
-    std::fs::read_to_string(current_window()).is_ok_and(|id| id == std::process::id().to_string())
-}
-
 /// Close the window, whichever process shows it.
 pub fn close() {
     let _ = std::fs::remove_file(current_window());
 }
 
-/// Whether macOS has ended ShotCraft with this window open, as it does once the user has turned the permission on.
-pub fn was_open() -> bool {
-    cfg!(target_os = "macos") && current_window().exists()
+/// Exists from the moment the user goes to the privacy settings until the window is closed.
+fn at_the_settings() -> PathBuf {
+    run_dir().join("permission")
+}
+
+/// Whether macOS has restarted ShotCraft because the user turned on the permission, so the window has to go on.
+/// Says so once.
+pub fn goes_on() -> bool {
+    std::fs::remove_file(at_the_settings()).is_ok()
 }
 
 pub fn run() -> anyhow::Result<()> {
     std::fs::create_dir_all(run_dir())?;
     std::fs::write(current_window(), std::process::id().to_string())?;
-    let size = SIZE + vec2(0.0, if on_wayland() { 84.0 } else { 0.0 });
-    let builder = egui::ViewportBuilder::default().with_title("ShotCraft").with_inner_size(size).with_resizable(false);
+    let builder = egui::ViewportBuilder::default().with_title("ShotCraft").with_inner_size(SIZE).with_resizable(false);
     let try_it = Rc::new(Cell::new(false));
     let allowed = Arc::new(AtomicBool::new(capture::screen_access()));
     let replaced = Arc::new(AtomicBool::new(false));
@@ -91,6 +94,7 @@ pub fn run() -> anyhow::Result<()> {
             allowed: app_allowed,
             welcomed: State::load().welcomed,
             been_there: false,
+            not_now: false,
             login: StartAtLogin::new(login),
             try_it: app_try_it,
             icon: theme::app_icon(128).map(|(rgba, size)| {
@@ -104,9 +108,7 @@ pub fn run() -> anyhow::Result<()> {
     }
     // Only once the user has closed it: macOS restarts the app when the permission is turned on, and the window
     // should come back then to say that it worked.
-    if is_current() {
-        close();
-    }
+    let _ = std::fs::remove_file(at_the_settings());
     // Without the permission, the first start is not over.
     if allowed.load(Ordering::Relaxed) {
         State::update(|s| s.welcomed = true);
@@ -122,8 +124,9 @@ pub fn run() -> anyhow::Result<()> {
 /// Follow what happens outside the window, once a second: the permission turned on or off, shortcuts changed in
 /// Settings (`ui` reloads them), and a newer window or ShotCraft quitting, which both close this one.
 fn watch(ctx: egui::Context, allowed: Arc<AtomicBool>, replaced: Arc<AtomicBool>) {
+    let me = std::process::id().to_string();
     std::thread::spawn(move || {
-        while is_current() {
+        while std::fs::read_to_string(current_window()).is_ok_and(|id| id == me) {
             if cfg!(target_os = "macos") {
                 allowed.store(share::screen_access(), Ordering::Relaxed);
             }
@@ -176,6 +179,11 @@ fn step(ui: &mut Ui, number: usize, counted: bool) {
     if counted {
         ui.label(RichText::new(format!("Step {number} of 2")).color(ui.visuals().weak_text_color()));
     }
+}
+
+/// What screen readers say for keys, which are only painted.
+fn spoken(binding: &str) -> String {
+    binding.split('+').map(key_label).collect::<Vec<_>>().join(" ")
 }
 
 /// The symbol and the name of a key as printed on the keyboard.
@@ -253,7 +261,8 @@ impl KeyCaps {
 fn choice(ui: &mut Ui, size: Vec2, bindings: [&str; 3], name: &str, effect: &str, (glyph, effort): (&str, &str)) -> bool {
     const PAD: f32 = 16.0;
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), format!("{name}. {effect} {effort}.")));
+    let label = || format!("{name}, {}, 4 and 5. {effect} {effort}.", spoken(bindings[0]));
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label()));
     let visuals = ui.visuals();
     let fill = if response.is_pointer_button_down_on() { visuals.widgets.inactive.weak_bg_fill } else { theme::box_fill(visuals) };
     let marked = response.hovered() || response.has_focus();
@@ -280,10 +289,15 @@ fn choice(ui: &mut Ui, size: Vec2, bindings: [&str; 3], name: &str, effect: &str
 }
 
 /// One of the keys, and whether macOS still answers it.
-fn key_state(ui: &mut Ui, binding: &str, what: &str, on: bool) {
+fn key_state(ui: &mut Ui, binding: &str, what: &str, used: MacUse) {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
-    let (glyph, color, state) = if on { (icon::CIRCLE, ui.visuals().weak_text_color(), "Still on") } else { (icon::CHECK_CIRCLE, theme::ACCENT, "Off") };
-    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{what}: {state}")));
+    let weak = ui.visuals().weak_text_color();
+    let (glyph, color, state) = match used {
+        MacUse::Nothing => (icon::CHECK_CIRCLE, theme::ACCENT, "Off"),
+        MacUse::Screenshots => (icon::CIRCLE, weak, "Still on"),
+        MacUse::Other => (icon::CIRCLE, weak, "Other shortcut"),
+    };
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{}, {what}: {state}", spoken(binding))));
     let end = KeyCaps::new(ui, 24.0, binding).paint(ui, rect.left_center());
     let (painter, font, text) = (ui.painter(), FontId::proportional(14.0), ui.visuals().text_color());
     painter.text(pos2(end + 12.0, rect.center().y), Align2::LEFT_CENTER, what, font.clone(), text);
@@ -307,8 +321,7 @@ fn shortcut(ui: &mut Ui, binding: &str) {
                     keys = KeyCaps::new(ui, HEIGHT * ui.available_width() / keys.width(), binding);
                 }
                 let (rect, response) = ui.allocate_exact_size(vec2(keys.width(), HEIGHT), Sense::hover());
-                let name = || binding.split('+').map(key_label).collect::<Vec<_>>().join(" ");
-                response.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("Capture Area shortcut: {}", name())));
+                response.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("Capture Area shortcut: {}", spoken(binding))));
                 keys.paint(ui, rect.left_center());
                 ui.add_space(12.0);
                 ui.label("Press these keys, then drag across an area");
@@ -324,15 +337,15 @@ impl Welcome {
             return Page::Permission;
         }
         match mac_keys::blocked(&self.settings.hotkeys) {
-            Some(blocked) => Page::FreeKeys(blocked),
-            None if self.keys_open() => Page::ChooseKeys,
-            None => Page::Ready,
+            Some(blocked) if blocked.waiting || !self.not_now => Page::FreeKeys(blocked),
+            _ if self.keys_open() => Page::ChooseKeys,
+            _ => Page::Ready,
         }
     }
 
-    /// Whether the user still has to choose the keys.
+    /// Whether the user still has to choose the keys. Whoever has changed a shortcut in Settings already has.
     fn keys_open(&self) -> bool {
-        !self.welcomed && mac_keys::undecided(&self.settings.hotkeys)
+        cfg!(target_os = "macos") && !self.welcomed && self.settings.hotkeys == Hotkeys::default()
     }
 
     fn header(&self, ui: &mut Ui, title: &str, text: &str) {
@@ -370,6 +383,7 @@ impl Welcome {
             |ui| {
                 if ui.add(primary("Open System Settings")).clicked() {
                     self.been_there = true;
+                    let _ = std::fs::write(at_the_settings(), "");
                     // Puts ShotCraft into the list.
                     capture::request_screen_access();
                     if !platform::open_screen_recording_settings() {
@@ -413,16 +427,19 @@ impl Welcome {
     fn free_keys(&mut self, ui: &mut Ui, blocked: &Blocked) {
         let now = if blocked.waiting { "ShotCraft takes them over as soon as they are off." } else { "macOS and ShotCraft both use them right now." };
         self.header(ui, "Turn off Apple's screenshot keys", now);
-        ui.label(if blocked.elsewhere { mac_keys::TURN_OFF_OTHER } else { "In Keyboard Shortcuts, click Screenshots and turn off these:" });
+        ui.label(if blocked.by_screenshots() { "In Keyboard Shortcuts, click Screenshots and turn off these:" } else { mac_keys::TURN_OFF_OTHER });
         ui.add_space(4.0);
         boxed(ui, |ui| {
-            for (i, (key, on)) in blocked.keys.iter().enumerate() {
+            for (i, (key, used)) in blocked.keys.iter().enumerate() {
                 if i > 0 {
                     ui.add(egui::Separator::default().spacing(0.0));
                 }
-                key_state(ui, key.binding, key.what, *on);
+                key_state(ui, key.binding, key.what, *used);
             }
         });
+        if blocked.waiting {
+            info(ui, "You can close this window. ShotCraft keeps waiting for a day.");
+        }
         let counted = self.keys_open();
         footer(
             ui,
@@ -438,9 +455,7 @@ impl Welcome {
                 } else {
                     // Not the id of the other button, which could take this place during a click.
                     ui.skip_ahead_auto_ids(1);
-                    if ui.button("Done").clicked() {
-                        ui.ctx().send_viewport_cmd(ViewportCommand::Close);
-                    }
+                    self.not_now |= ui.button("Not Now").clicked();
                 }
             },
         );
@@ -448,8 +463,11 @@ impl Welcome {
 
     fn ready(&mut self, ui: &mut Ui) {
         self.header(ui, "ShotCraft is ready", "It waits in the background for your shortcuts.");
-        shortcut(ui, &self.settings.hotkeys.capture_area);
-        wayland_banner(ui);
+        if on_wayland() {
+            wayland_banner(ui);
+        } else {
+            shortcut(ui, &self.settings.hotkeys.capture_area);
+        }
         self.login.show(ui);
         info(ui, WHERE_IS_IT);
         footer(
@@ -516,6 +534,7 @@ mod tests {
             allowed: Arc::new(AtomicBool::new(true)),
             welcomed: State::load().welcomed,
             been_there: false,
+            not_now: false,
             login: StartAtLogin::new(std::thread::spawn(|| None)),
             try_it: Rc::default(),
             icon: None,
@@ -610,16 +629,41 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_key_that_macos_took_back_is_named() {
-        let Some(mut window) = window("a_key_that_macos_took_back_is_named", || {
+    fn a_key_that_macos_took_back_is_named_but_can_wait() {
+        let Some(mut window) = window("a_key_that_macos_took_back_is_named_but_can_wait", || {
             save(use_the_mac_keys);
             stand_in::TURNED_OFF.set(&[28, 184]);
         }) else {
             return;
         };
         assert_eq!((count(&mut window, "Off"), count(&mut window, "Still on")), (2, 1));
-        stand_in::TURNED_OFF.set(&stand_in::ALL);
+        window.click("Not Now");
         assert!(window.shows(READY) && window.shows("command"));
+        window.app = opened();
+        assert!(!window.shows(READY), "the next window says it again");
+        stand_in::TURNED_OFF.set(&stand_in::ALL);
+        assert!(window.shows(READY));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn whoever_has_changed_a_shortcut_is_not_asked_for_keys() {
+        let change = || save(|s| s.hotkeys.capture_window = "Shift+Super+Digit4".into());
+        let Some(mut window) = window("whoever_has_changed_a_shortcut_is_not_asked_for_keys", change) else { return };
+        window.click("Not Now"); // macOS has these keys as well
+        assert!(window.shows(READY) && window.shows("option"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn screen_readers_hear_which_keys_a_choice_is_about() {
+        let Some(mut window) = window("screen_readers_hear_which_keys_a_choice_is_about", || ()) else { return };
+        let said = window.spoken();
+        assert!(said.iter().any(|name| name.starts_with("The Mac's own keys, Shift Cmd 3, 4 and 5.")), "{said:?}");
+        assert!(said.iter().any(|name| name.starts_with("Separate keys, Ctrl Option 3, 4 and 5.")), "{said:?}");
+        window.click("The Mac's own keys");
+        let said = window.spoken();
+        assert!(said.iter().any(|name| name == "Shift Cmd 4, Area: Still on"), "{said:?}");
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -636,7 +680,8 @@ mod tests {
         let texts = window.frame(&[]);
         assert!(texts.iter().any(|(text, _)| text == READY) && texts.iter().any(|(text, _)| text == "BracketLeft"));
         for (text, at) in texts {
-            assert!(at.left() >= 24.0 && at.right() <= 436.0, "{text} does not fit: {at}");
+            // Letters may reach a fraction of a pixel out of their line.
+            assert!(at.left() > 23.0 && at.right() < 437.0, "{text} does not fit: {at}");
         }
         save(|s| s.hotkeys.capture_area.clear());
         window.app = opened();

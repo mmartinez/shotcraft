@@ -136,7 +136,7 @@ impl Daemon {
         if let Err(e) = autostart::refresh() {
             eprintln!("could not update the login item: {e}");
         }
-        if !State::load().welcomed || !capture::screen_access() || welcome::was_open() {
+        if welcome::goes_on() || !State::load().welcomed || !capture::screen_access() {
             share::spawn(["welcome"]);
         }
     }
@@ -213,8 +213,9 @@ impl ApplicationHandler<UserEvent> for Daemon {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        // macOS starts no second ShotCraft when the user opens it again, but makes this one the active app. Nothing
-        // else does: it has no windows, and a click on the icon in the menu bar leaves the other app active.
+        // macOS starts no second ShotCraft when the user opens it again, but makes this one the active app. The window
+        // that opens then takes over, so the next time counts again. Nothing else makes this the active app: neither
+        // the menu of the icon nor closing one of ShotCraft's windows, which all belong to other processes.
         let was_active = std::mem::replace(&mut self.active, platform::is_active());
         if self.active && !was_active {
             share::spawn(["welcome"]);
@@ -222,7 +223,8 @@ impl ApplicationHandler<UserEvent> for Daemon {
         if Instant::now() >= self.next_check {
             mac_keys::poll();
             self.reload_if_changed();
-            self.next_check = Instant::now() + Duration::from_secs(2);
+            // Once macOS lets go of keys the user waits for, a window says that they work. That should be true soon.
+            self.next_check = Instant::now() + Duration::from_millis(if mac_keys::wanted() { 500 } else { 2000 });
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_check));
     }
