@@ -19,6 +19,7 @@ use shotcraft_engine::config::{Hotkeys, Settings, State, run_dir};
 use shotcraft_engine::{capture, share};
 
 use crate::mac_keys::{self, Blocked, MacUse};
+use crate::permission_card::PermissionCard;
 use crate::settings_view::{StartAtLogin, boxed, info, key_label, medium, on_wayland, wayland_banner};
 use crate::{platform, theme};
 
@@ -53,6 +54,8 @@ struct Welcome {
     login: StartAtLogin,
     try_it: Rc<Cell<bool>>,
     icon: Option<TextureHandle>,
+    /// What the window is while the list of the permission is open.
+    card: Option<PermissionCard>,
 }
 
 /// Names the process that shows the window. A newer window writes itself in and `close` removes the file; a
@@ -121,6 +124,7 @@ pub fn run() -> anyhow::Result<()> {
                 let size = size as usize;
                 ctx.load_texture("app-icon", egui::ColorImage::from_rgba_unmultiplied([size, size], &rgba), egui::TextureOptions::LINEAR)
             }),
+            card: None,
         }
     })?;
     if replaced.load(Ordering::Relaxed) {
@@ -408,8 +412,11 @@ impl Welcome {
             |ui| {
                 if ui.add(primary("Open System Settings")).clicked() {
                     self.been_there = true;
-                    // Puts ShotCraft into the list.
-                    capture::request_screen_access();
+                    self.card = PermissionCard::open(ui.ctx(), self.welcomed, self.icon.clone());
+                    if self.card.is_none() {
+                        // Puts ShotCraft into the list.
+                        capture::request_screen_access();
+                    }
                     if !platform::open_screen_recording_settings() {
                         share::warn("Could not open the privacy settings", "Open them yourself and turn on Screen Recording for ShotCraft.");
                     }
@@ -529,7 +536,16 @@ impl Welcome {
 }
 
 impl eframe::App for Welcome {
-    fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.card.as_mut().is_some_and(|card| card.follow(ctx, self.allowed.load(Ordering::Relaxed))) {
+            self.card = None;
+        }
+    }
+
+    fn ui(&mut self, root: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if self.card.as_mut().is_some_and(|card| card.show(root, frame)) {
+            return;
+        }
         let ctx = &root.ctx().clone();
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -576,6 +592,7 @@ mod tests {
             login: StartAtLogin::new(std::thread::spawn(|| None)),
             try_it: Rc::default(),
             icon: None,
+            card: None,
         }
     }
 
