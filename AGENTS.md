@@ -9,7 +9,7 @@ Never add Tauri, Electron or any webview or JavaScript UI layer.
 ```text
 crates/
   doc        L0 document model, tiny-skia rendering, pixel effects, scrolling-capture stitching (pure data and pixels)
-  engine     L1 screen capture (xcap), settings and state, history, OCR (ocrs), clipboard, save, upload, launching modes, agent operations (ops), connecting agents (agents)
+  engine     L1 screen capture (xcap), settings and state, history, OCR (ocrs), clipboard, save, upload, launching modes, agent operations (ops)
   ui-egui    L2 every window: capture overlay, editor, Quick Access, pin, scrolling capture, history, settings, toasts
 apps/
   shotcraft  L3 the binary: clap CLI (one subcommand per mode), the tray daemon and the MCP server (`shotcraft mcp`)
@@ -86,8 +86,7 @@ For platform-specific code, also check the other targets, for example with `carg
 Run the real binary and look at the result.
 On Linux a headless X server works: start `Xvfb :77 -screen 0 1920x1080x24` and a window manager, set `DISPLAY`, point `SHOTCRAFT_HOME` at a scratch directory, launch subcommands, drive them with XTest, and screenshot the root window.
 `SHOTCRAFT_HOME` replaces the settings and data folders on every OS, so tests and scratch runs never touch a real user's captures.
-In such a run, Settings, Agents connects Claude Code and Codex in folders inside that directory and does not show Cursor.
-It does not show the Start at login switch either, because login items belong to the real user; on Linux, test the switch with a scratch `HOME` instead.
+Such a run does not show the Start at login switch, because login items belong to the real user; on Linux, test the switch with a scratch `HOME` instead.
 Give egui at least 50 ms between synthetic input events or it misses keys.
 
 A pull request that changes what users see needs pictures: before and after, in the light and dark theme, and of every state it adds.
@@ -113,10 +112,6 @@ Agent operations never toast, open windows or change the clipboard unless that i
 History ids from an agent arrive as `history::HistoryId`, which is checked when it is decoded.
 Tool names and parameter names are public API: hosts store them in configs and per-tool approvals, and `apps/shotcraft/tests/mcp.rs` fails when one changes.
 In `shotcraft mcp`, stdout carries only MCP messages; log to stderr.
-
-`engine::agents` connects ShotCraft to the agents on this computer, for Settings, Agents.
-Never write the settings of Claude Code or Codex directly: running sessions write them too, so go through `claude mcp` and `codex mcp`.
-Every command it starts has a time limit.
 
 The planned next step is a command registry in `engine` (stable id, label, shortcut, JSON params), dispatched by id from the UI, the CLI, a JSON control channel and the MCP server; the `ops` request types become its JSON params unchanged.
 New user-visible behaviour should be shaped so it can become such a command.
