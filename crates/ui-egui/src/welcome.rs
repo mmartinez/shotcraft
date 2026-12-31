@@ -1,4 +1,4 @@
-//! First steps: the permission macOS asks for, the main shortcuts and where the icon is.
+//! First steps: the permission macOS asks for, the main shortcuts, where the icon is and starting at login.
 //! The daemon opens this on the first start and whenever macOS does not let ShotCraft record the screen.
 
 use std::cell::Cell;
@@ -9,13 +9,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use egui::{Align, Button, Color32, Frame, Key, Layout, Margin, RichText, TextureHandle, Ui, ViewportCommand, vec2};
-use egui_phosphor::regular as icon;
 
 use shotcraft_engine::config::{Settings, State, run_dir};
 use shotcraft_engine::{capture, share};
 
-use crate::settings_view::{group, medium, on_wayland, shortcut_keys, wayland_banner};
-use crate::{platform, theme};
+use crate::settings_view::{StartAtLogin, done, group, info, medium, on_wayland, shortcut_keys, wayland_banner};
+use crate::{mac_keys, platform, theme};
 
 /// The shortcuts worth knowing on the first day, and what they do; Settings lists them all.
 const SHORTCUTS: [(&str, &str); 3] =
@@ -33,6 +32,7 @@ struct Welcome {
     settings: Settings,
     settings_modified: Option<SystemTime>,
     allowed: Arc<AtomicBool>,
+    login: StartAtLogin,
     try_it: Rc<Cell<bool>>,
     icon: Option<TextureHandle>,
 }
@@ -51,11 +51,12 @@ pub fn close() {
 pub fn run() -> anyhow::Result<()> {
     std::fs::create_dir_all(run_dir())?;
     std::fs::write(current_window(), std::process::id().to_string())?;
-    let height = if cfg!(target_os = "macos") { 544.0 } else { 384.0 } + if on_wayland() { 84.0 } else { 0.0 };
+    let height = if cfg!(target_os = "macos") { 667.0 } else { 474.0 } + if on_wayland() { 84.0 } else { 0.0 };
     let builder = egui::ViewportBuilder::default().with_title("Welcome to ShotCraft").with_inner_size(vec2(460.0, height)).with_resizable(false);
     let try_it = Rc::new(Cell::new(false));
     let replaced = Arc::new(AtomicBool::new(false));
     let (app_try_it, app_replaced) = (try_it.clone(), replaced.clone());
+    let login = StartAtLogin::ask();
     theme::run("shotcraft-welcome", builder, move |ctx| {
         let allowed = Arc::new(AtomicBool::new(capture::screen_access()));
         if !allowed.load(Ordering::Relaxed) {
@@ -66,6 +67,7 @@ pub fn run() -> anyhow::Result<()> {
             settings: Settings::load(),
             settings_modified: Settings::modified(),
             allowed,
+            login: StartAtLogin::new(login),
             try_it: app_try_it,
             icon: theme::app_icon(128).map(|(rgba, size)| {
                 let size = size as usize;
@@ -104,12 +106,6 @@ fn watch(ctx: egui::Context, allowed: Arc<AtomicBool>, replaced: Arc<AtomicBool>
     });
 }
 
-/// Small print in the normal text colour, because these are instructions.
-fn info(ui: &mut Ui, text: &str) {
-    ui.add_space(6.0);
-    ui.label(RichText::new(text).size(12.0));
-}
-
 fn primary(text: &str) -> Button<'_> {
     Button::new(RichText::new(text).color(Color32::WHITE)).fill(theme::ACCENT)
 }
@@ -133,8 +129,7 @@ impl Welcome {
         group(ui, "Permission", |rows| {
             rows.row("Screen recording", Some("Without it, windows are missing"), |ui| {
                 if allowed {
-                    ui.label("Allowed");
-                    ui.label(RichText::new(icon::CHECK_CIRCLE).size(18.0).color(theme::ACCENT));
+                    done(ui, "Allowed");
                 } else if ui.add(primary("Open Privacy Settings")).clicked() {
                     capture::request_screen_access();
                     if !platform::open_screen_recording_settings() {
@@ -154,8 +149,9 @@ impl Welcome {
     }
 
     fn shortcuts(&mut self, ui: &mut Ui) {
-        let all = self.settings.hotkeys.entries_mut();
+        let mut to_do = None;
         group(ui, "Shortcuts", |rows| {
+            let all = self.settings.hotkeys.entries_mut();
             for (cmd, help) in SHORTCUTS {
                 let Some((label, _, keys)) = all.iter().find(|entry| entry.1 == cmd && !entry.2.is_empty()) else { continue };
                 rows.row(label, Some(help), |ui| {
@@ -164,9 +160,12 @@ impl Welcome {
                     }
                 });
             }
+            if cfg!(target_os = "macos") {
+                to_do = mac_keys::row(rows, &self.settings.hotkeys);
+            }
         });
         wayland_banner(ui);
-        info(ui, WHERE_IS_IT);
+        info(ui, to_do.unwrap_or(WHERE_IS_IT));
     }
 }
 
@@ -176,11 +175,13 @@ impl eframe::App for Welcome {
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
+        mac_keys::poll();
         let modified = Settings::modified();
         if modified != self.settings_modified {
             self.settings = Settings::load();
             self.settings_modified = modified;
         }
+        self.login.poll(ctx);
         let allowed = self.allowed.load(Ordering::Relaxed);
         let frame = Frame::central_panel(&ctx.global_style()).inner_margin(Margin::same(24));
         egui::CentralPanel::default().frame(frame).show(root, |ui| {
@@ -189,6 +190,7 @@ impl eframe::App for Welcome {
                 self.permission(ui, allowed);
             }
             self.shortcuts(ui);
+            self.login.show(ui);
             ui.with_layout(Layout::right_to_left(Align::Max), |ui| {
                 if ui.add_enabled(allowed, primary("Take a screenshot")).clicked() {
                     self.try_it.set(true);

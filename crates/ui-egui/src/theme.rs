@@ -12,9 +12,7 @@ use shotcraft_engine::doc::fonts;
 
 use crate::platform;
 
-/// Desktop app id: the window class on X11, the app id on Wayland, and the name of the
-/// desktop entry and theme icons in packaging/linux.
-pub const APP_ID: &str = "io.github.mmartinez.shotcraft";
+pub use shotcraft_engine::APP_ID;
 
 pub const ACCENT: Color32 = Color32::from_rgb(10, 132, 255);
 /// Errors and warnings (toasts).

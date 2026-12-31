@@ -1,19 +1,23 @@
 //! Settings window: a sidebar of pages, each a stack of grouped rows with the label on the left and its control on
 //! the right. Changes are saved immediately; the tray daemon reloads shortcuts on change.
 
+use std::path::PathBuf;
 use std::str::FromStr;
+use std::thread::JoinHandle;
+use std::time::{Duration, SystemTime};
 
 use egui::{
     Align2, Color32, ComboBox, DragValue, FontFamily, FontId, Frame, Key, Margin, Modifiers, Response, RichText, Role, Sense, Stroke, StrokeKind, TextEdit,
-    TextureHandle, Ui, WidgetInfo, vec2,
+    TextureHandle, Ui, ViewportCommand, WidgetInfo, vec2,
 };
 use egui_phosphor::regular as icon;
 use global_hotkey::hotkey::HotKey;
 
-use shotcraft_engine::config::{self, ExportFormat, QuickAccessSide, Settings, WindowCaptureStyle};
+use shotcraft_engine::config::{self, ExportFormat, QuickAccessSide, Settings, WindowCaptureStyle, run_dir};
 use shotcraft_engine::doc::fonts;
+use shotcraft_engine::{autostart, share};
 
-use crate::theme;
+use crate::{mac_keys, theme};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -48,27 +52,49 @@ const HELP_GAP: f32 = 2.0;
 struct SettingsApp {
     settings: Settings,
     saved: Settings,
+    modified: Option<SystemTime>,
     tab: Tab,
     recording: Option<usize>,
     /// Why the last key combination was rejected while recording a shortcut.
     shortcut_error: Option<String>,
+    login: StartAtLogin,
     /// The last save failure; cleared by the next successful save.
     error: Option<String>,
     headers_text: String,
     icon: Option<TextureHandle>,
 }
 
+/// Names the process that shows Settings. A newer window writes itself in and the older one closes, because two
+/// windows would save old values over each other's changes.
+fn current_window() -> PathBuf {
+    run_dir().join("settings")
+}
+
+/// Whether a newer Settings window is open. This one then closes and saves nothing more.
+fn replaced() -> bool {
+    // On a full disk, a window that could not write itself in leaves the file empty. It never opened.
+    std::fs::read_to_string(current_window()).is_ok_and(|id| !id.is_empty() && id != std::process::id().to_string())
+}
+
 pub fn run(tab: Option<String>) -> anyhow::Result<()> {
     let tab = tab.and_then(|t| TABS.iter().find(|x| x.1 == t.to_ascii_lowercase()).map(|x| x.0)).unwrap_or(Tab::General);
-    let builder = egui::ViewportBuilder::default().with_title("ShotCraft Settings").with_inner_size(vec2(780.0, 560.0)).with_resizable(false);
+    // The Shortcuts page has one more group on macOS.
+    let height = if cfg!(target_os = "macos") { 632.0 } else { 560.0 };
+    let builder = egui::ViewportBuilder::default().with_title("ShotCraft Settings").with_inner_size(vec2(780.0, height)).with_resizable(false);
+    let claimed = std::fs::create_dir_all(run_dir()).and_then(|()| std::fs::write(current_window(), std::process::id().to_string()));
+    claimed.map_err(|e| anyhow::anyhow!("Settings could not open: {e}: {}", current_window().display()))?;
+    let modified = Settings::modified();
     let settings = Settings::load();
+    let login = StartAtLogin::ask();
     theme::run("shotcraft-settings", builder, move |ctx| SettingsApp {
         headers_text: settings.upload.headers.join("\n"),
         saved: settings.clone(),
         settings,
+        modified,
         tab,
         recording: None,
         shortcut_error: None,
+        login: StartAtLogin::new(login),
         error: None,
         icon: theme::app_icon(128).map(|(rgba, size)| {
             let size = size as usize;
@@ -176,6 +202,12 @@ pub(crate) fn group(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Rows<'_>)) {
     });
 }
 
+/// Small print in the normal text colour, for instructions.
+pub(crate) fn info(ui: &mut Ui, text: &str) {
+    ui.add_space(6.0);
+    ui.label(RichText::new(text).font(help_font()));
+}
+
 /// Small print under a group.
 fn note(ui: &mut Ui, text: &str) {
     ui.add_space(6.0);
@@ -212,6 +244,56 @@ pub(crate) fn wayland_banner(ui: &mut Ui) {
             theme::ACCENT,
             "These shortcuts need an X11 session. On Wayland, bind your desktop's own shortcuts to commands such as shotcraft capture-area.",
         );
+    }
+}
+
+/// A row's control once there is nothing left to do.
+pub(crate) fn done(ui: &mut Ui, text: &str) {
+    ui.label(text);
+    ui.label(RichText::new(icon::CHECK_CIRCLE).size(18.0).color(theme::ACCENT));
+}
+
+/// The switch that starts ShotCraft at login, in a group of its own.
+pub(crate) struct StartAtLogin {
+    /// `None` where the system cannot do it.
+    on: Option<bool>,
+    /// The user has been in another window, perhaps to change this in the system's settings.
+    left: bool,
+}
+
+impl StartAtLogin {
+    /// Asks the system, on a thread so that the window can open meanwhile: macOS takes about 60 ms to answer.
+    pub(crate) fn ask() -> JoinHandle<Option<bool>> {
+        std::thread::spawn(autostart::is_on)
+    }
+
+    pub(crate) fn new(asked: JoinHandle<Option<bool>>) -> Self {
+        Self { on: asked.join().unwrap_or_default(), left: false }
+    }
+
+    /// Asks again when the user comes back to the window. For every frame, also while another page shows.
+    pub(crate) fn poll(&mut self, ctx: &egui::Context) {
+        let (focused, lost) = ctx.input(|i| (i.focused, i.events.contains(&egui::Event::WindowFocused(false))));
+        self.left |= lost;
+        if focused && std::mem::take(&mut self.left) {
+            self.on = autostart::is_on();
+        }
+    }
+
+    pub(crate) fn show(&mut self, ui: &mut Ui) {
+        let Some(mut on) = self.on else { return };
+        let mut changed = false;
+        group(ui, "", |rows| changed = rows.switch("Start at login", Some("Your shortcuts work as soon as you log in"), &mut on).changed());
+        if !changed {
+            return;
+        }
+        let result = autostart::set(on);
+        self.on = autostart::is_on();
+        if self.on != Some(on) {
+            // macOS reports no error when the user has turned ShotCraft off in its own settings.
+            let why = result.err().map_or("Turn on ShotCraft under login items in your system's settings.".to_owned(), |e| e.to_string());
+            share::warn("Could not change Start at login", &why);
+        }
     }
 }
 
@@ -375,7 +457,28 @@ fn nav_item(ui: &mut Ui, glyph: &str, label: &str, selected: bool) -> Response {
 }
 
 impl SettingsApp {
+    /// Takes over what others have saved since the last look at the file, such as shortcuts (`mac_keys::poll`) or the
+    /// export format (the editor). A change that could not be saved here waits, unless someone else has changed the
+    /// same setting since.
+    fn follow(&mut self, modified: Option<SystemTime>, load: impl FnOnce() -> Settings) {
+        // Without a time, the file cannot be read right now.
+        if modified.is_none() || modified == self.modified {
+            return;
+        }
+        // Only this window changes the upload settings, and their text fields could not follow.
+        let disk = Settings { upload: self.saved.upload.clone(), ..load() };
+        // Fails only while a folder waits whose name is not text. That one cannot be saved, either.
+        let Ok(settings) = config::merge_changes(self.settings.clone(), &self.saved, &disk) else { return };
+        self.modified = modified;
+        self.settings = settings;
+        self.saved = disk;
+        if self.settings == self.saved {
+            self.error = None;
+        }
+    }
+
     fn general(&mut self, ui: &mut Ui) {
+        self.login.show(ui);
         let s = &mut self.settings;
         group(ui, "After capture", |rows| {
             rows.switch("Show Quick Access", Some("A floating preview to copy, save, annotate, pin or drag the capture"), &mut s.show_quick_access);
@@ -402,6 +505,8 @@ impl SettingsApp {
     }
 
     fn shortcuts(&mut self, ui: &mut Ui) {
+        let before = self.settings.hotkeys.clone();
+        let waiting = mac_keys::wanted();
         wayland_banner(ui);
         if let Some(row) = self.recording {
             let captured = ui.ctx().input(|i| {
@@ -427,6 +532,13 @@ impl SettingsApp {
                         }
                     }
                 }
+            }
+        }
+        if cfg!(target_os = "macos") {
+            let mut to_do = None;
+            group(ui, "", |rows| to_do = mac_keys::row(rows, &self.settings.hotkeys));
+            if let Some(to_do) = to_do {
+                info(ui, to_do);
             }
         }
         let recording = self.recording;
@@ -470,6 +582,10 @@ impl SettingsApp {
         for e in errors.iter().chain(self.shortcut_error.iter()) {
             ui.add_space(4.0);
             ui.colored_label(ui.visuals().error_fg_color, e);
+        }
+        // A click on Use These Keys in this same frame still counts.
+        if waiting && self.settings.hotkeys != before {
+            mac_keys::forget();
         }
     }
 
@@ -573,7 +689,18 @@ impl SettingsApp {
 }
 
 impl eframe::App for SettingsApp {
+    /// Runs before every `ui`, and without it while the window is covered or minimized.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        ctx.request_repaint_after(Duration::from_secs(1)); // to follow what happens outside the window
+        if replaced() {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+    }
+
     fn ui(&mut self, root: &mut Ui, _frame: &mut eframe::Frame) {
+        mac_keys::poll();
+        self.follow(Settings::modified(), Settings::load);
+        self.login.poll(root.ctx());
         let sidebar = Frame::side_top_panel(root.style()).inner_margin(Margin::symmetric(10, 14));
         egui::Panel::left("tabs").exact_size(188.0).resizable(false).frame(sidebar).show(root, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
@@ -608,7 +735,7 @@ impl eframe::App for SettingsApp {
                 });
             });
         });
-        if self.settings != self.saved {
+        if self.settings != self.saved && !replaced() {
             // Only what changed here goes to disk, over the newest settings, so an editor's palette or preset edits survive.
             match self.settings.save_changes(&self.saved) {
                 Ok(merged) => {
@@ -625,6 +752,8 @@ impl eframe::App for SettingsApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
+    use crate::platform::stand_in;
 
     #[test]
     fn recorded_bindings_parse_as_global_hotkeys() {
@@ -635,6 +764,204 @@ mod tests {
         }
         assert!(binding(Modifiers::NONE, Key::A).is_none(), "bare letters are rejected");
         assert!(binding(Modifiers::NONE, Key::F9).is_some(), "bare F-keys are allowed");
+    }
+
+    fn app() -> SettingsApp {
+        SettingsApp {
+            settings: Settings::default(),
+            saved: Settings::default(),
+            modified: None,
+            tab: Tab::General,
+            recording: None,
+            shortcut_error: None,
+            login: StartAtLogin { on: None, left: false },
+            error: None,
+            headers_text: String::new(),
+            icon: None,
+        }
+    }
+
+    fn at(seconds: u64) -> Option<SystemTime> {
+        Some(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))
+    }
+
+    #[test]
+    fn what_could_not_be_saved_waits_but_gives_way_to_newer_settings() {
+        let mut app = app();
+        app.settings.timer_seconds = 7;
+        app.settings.hotkeys.capture_area = "F13".into();
+        app.settings.hotkeys.capture_text = "F14".into();
+        app.settings.upload.url = "https://waits.example".into();
+        app.error = Some("the disk is full".into());
+
+        let mut disk = Settings { export_format: ExportFormat::Jpeg, ..Default::default() }; // by the editor
+        disk.hotkeys.capture_area = "F15".into(); // by `mac_keys::poll`
+        disk.upload.url = "https://elsewhere.example".into();
+        app.follow(at(1), || disk.clone());
+        assert_eq!((app.settings.export_format, app.settings.hotkeys.capture_area.as_str()), (ExportFormat::Jpeg, "F15"));
+        assert_eq!((app.settings.timer_seconds, app.settings.hotkeys.capture_text.as_str()), (7, "F14"), "these still wait");
+        assert_eq!(app.settings.upload.url, "https://waits.example", "only this window changes the upload settings");
+        assert!(app.error.is_some());
+        app.follow(None, Settings::default);
+        assert_eq!(app.settings.export_format, ExportFormat::Jpeg, "the file cannot be read right now");
+
+        app.settings.upload.url.clear(); // taken back
+        disk.timer_seconds = 9;
+        disk.hotkeys.capture_text = "F16".into();
+        app.follow(at(2), || disk.clone());
+        assert_eq!((app.settings.timer_seconds, app.settings.hotkeys.capture_text.as_str()), (9, "F16"));
+        assert!(app.settings == app.saved && app.error.is_none(), "nothing waits any more");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_saved_waits_too() {
+        use std::os::unix::ffi::OsStrExt;
+        let mut app = app();
+        let dir = PathBuf::from(std::ffi::OsStr::from_bytes(b"/tmp/\xff"));
+        app.settings.save_dir.clone_from(&dir);
+        let disk = Settings { timer_seconds: 9, ..Default::default() };
+        app.follow(at(1), || disk.clone());
+        assert_eq!(app.settings.save_dir, dir);
+        app.settings.save_dir = "/tmp".into(); // another choice
+        app.follow(at(1), || disk.clone());
+        assert_eq!((app.settings.save_dir.as_path(), app.settings.timer_seconds), (std::path::Path::new("/tmp"), 9));
+    }
+
+    /// The Settings window without a screen. A test finds things by their text and clicks there.
+    struct Window {
+        ctx: egui::Context,
+        app: SettingsApp,
+    }
+
+    impl Window {
+        /// A window that saves needs a home of its own, and the home is the same for a whole process. So the test runs
+        /// itself again in another one, and gets `None` in the first.
+        fn open(test: &str) -> Option<Self> {
+            const CHILD: &str = "SHOTCRAFT_TEST_WINDOW";
+            if std::env::var_os(CHILD).is_none() {
+                let home = std::env::temp_dir().join(format!("shotcraft-{test}-{}", std::process::id()));
+                let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+                again.args(["--exact", &format!("settings_view::tests::{test}")]).env("SHOTCRAFT_HOME", &home).env(CHILD, "1");
+                let out = again.output().unwrap();
+                std::fs::remove_dir_all(&home).ok();
+                let report = String::from_utf8_lossy(&out.stdout);
+                assert!(out.status.success() && report.contains("1 passed"), "{report}");
+                return None;
+            }
+            std::fs::create_dir_all(run_dir()).unwrap();
+            let ctx = egui::Context::default();
+            theme::setup(&ctx);
+            Some(Self { ctx, app: SettingsApp { tab: Tab::Shortcuts, ..app() } })
+        }
+
+        /// One frame. Returns the texts it shows and where they are.
+        fn frame(&mut self, events: &[egui::Event]) -> Vec<(String, egui::Pos2)> {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(780.0, 632.0));
+            let input = egui::RawInput { screen_rect: Some(screen), events: events.to_vec(), ..Default::default() };
+            let mut out = self.ctx.run_ui(input, |ui| eframe::App::ui(&mut self.app, ui, &mut eframe::Frame::_new_kittest()));
+            out.textures_delta.clear();
+            let text = |shape| if let egui::Shape::Text(text) = shape { Some(text) } else { None };
+            out.shapes.into_iter().filter_map(|s| text(s.shape)).map(|t| (t.galley.text().to_owned(), t.visual_bounding_rect().center())).collect()
+        }
+
+        fn find(&mut self, text: &str) -> Option<egui::Pos2> {
+            self.frame(&[]).into_iter().find_map(|(shown, at)| (shown == text).then_some(at))
+        }
+
+        /// Presses the mouse button on a text. Returns the event that releases it.
+        fn mouse_down(&mut self, text: &str) -> egui::Event {
+            let pos = self.find(text).unwrap_or_else(|| panic!("{text} is not there"));
+            let mouse = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            self.frame(&[mouse(true)]);
+            mouse(false)
+        }
+
+        fn click(&mut self, text: &str) {
+            let up = self.mouse_down(text);
+            self.frame(&[up]);
+        }
+    }
+
+    fn press(key: Key) -> egui::Event {
+        egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }
+    }
+
+    #[test]
+    fn a_window_saves_until_a_newer_one_opens() {
+        let Some(mut window) = Window::open("a_window_saves_until_a_newer_one_opens") else { return };
+        window.click("Record shortcut"); // the first one is for Self-Timer
+        window.frame(&[press(Key::F9)]);
+        assert_eq!(Settings::load().hotkeys.self_timer, "F9");
+        std::fs::write(current_window(), "1").unwrap();
+        window.click("F9");
+        window.frame(&[press(Key::F10)]);
+        assert_eq!(window.app.settings.hotkeys.self_timer, "F10");
+        assert_eq!(Settings::load().hotkeys.self_timer, "F9");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_mac_keys_wait_for_macos_to_let_go() {
+        let Some(mut window) = Window::open("the_mac_keys_wait_for_macos_to_let_go") else { return };
+        let saved = || {
+            let keys = Settings::load().hotkeys;
+            [keys.capture_fullscreen, keys.capture_area, keys.all_in_one, keys.capture_window]
+        };
+        let before = saved();
+        window.click("Use These Keys");
+        assert_eq!(stand_in::OPENED.get(), 1);
+        assert!(window.find("macOS still uses them").is_some());
+        assert_eq!(saved(), before);
+        stand_in::TURNED_OFF.set(true);
+        assert!(window.find("In use").is_some());
+        assert_eq!(saved(), ["Shift+Super+Digit3", "Shift+Super+Digit4", "Shift+Super+Digit5", &before[3]]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_mac_keys_wait_for_a_day_at_most() {
+        let Some(mut window) = Window::open("the_mac_keys_wait_for_a_day_at_most") else { return };
+        window.click("Use These Keys");
+        let request = std::fs::File::options().write(true).open(run_dir().join("mac-keys")).unwrap();
+        let hours_ago = |hours| request.set_modified(SystemTime::now() - Duration::from_hours(hours)).unwrap();
+        hours_ago(23);
+        assert!(window.find("Open Keyboard Settings").is_some());
+        hours_ago(25);
+        stand_in::TURNED_OFF.set(true);
+        assert!(window.find("Use These Keys").is_some());
+        assert!(Settings::load().hotkeys == Settings::default().hotkeys);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_new_shortcut_calls_off_only_an_earlier_request_for_the_mac_keys() {
+        const OFFER: &str = "Use These Keys";
+        const WAITING: &str = "Open Keyboard Settings"; // in the place of the offer
+        let Some(mut window) = Window::open("a_new_shortcut_calls_off_only_an_earlier_request_for_the_mac_keys") else { return };
+
+        window.click("6"); // to record another one for Capture Window
+        let up = window.mouse_down(OFFER);
+        window.frame(&[press(Key::F9), up]);
+        assert!(window.find(WAITING).is_some(), "the click counts, although it came with a new shortcut");
+
+        window.click("F9");
+        window.frame(&[press(Key::F9)]);
+        assert!(window.find(WAITING).is_some(), "the same shortcut again changes nothing");
+
+        window.click("F9");
+        let up = window.mouse_down(WAITING);
+        window.frame(&[press(Key::F10), up]);
+        assert!(window.find(OFFER).is_some(), "a click on one button must not reach the other");
+        assert_eq!(stand_in::OPENED.get(), 2, "it still opens the settings");
+
+        window.click(OFFER);
+        window.click("F10");
+        let up = window.mouse_down(WAITING);
+        window.frame(&[press(Key::F11)]);
+        window.frame(&[up]);
+        assert!(window.find(OFFER).is_some(), "nor if the buttons change places during the click");
+        assert_eq!(Settings::load().hotkeys.capture_window, "F11");
     }
 
     #[test]

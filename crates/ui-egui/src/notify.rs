@@ -3,6 +3,7 @@
 use std::fs::File;
 use std::time::{Duration, Instant};
 
+use egui::text::LayoutJob;
 use egui::{Align2, Color32, FontFamily, FontId, RichText, Sense, pos2, vec2};
 
 use shotcraft_engine::capture;
@@ -50,7 +51,9 @@ impl eframe::App for Toast {
             let text_rect = egui::Rect::from_min_max(rect.min + vec2(58.0, 14.0), rect.max - vec2(12.0, 10.0));
             ui.scope_builder(egui::UiBuilder::new().max_rect(text_rect), |ui| {
                 ui.label(RichText::new(&self.title).family(FontFamily::Name(fonts::MEDIUM_FAMILY.into())).size(15.0).color(theme::HUD_TEXT));
-                ui.add(egui::Label::new(RichText::new(&self.body).size(12.5).color(theme::HUD_MUTED)).truncate());
+                let mut body = LayoutJob::simple(self.body.clone(), FontId::proportional(12.5), theme::HUD_MUTED, ui.available_width());
+                body.wrap.max_rows = 2;
+                ui.label(ui.painter().layout_job(body));
             });
         });
     }

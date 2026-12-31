@@ -44,8 +44,67 @@ pub fn open_in_front(_ctx: &egui::Context) {}
 
 /// Open the page of the macOS settings where the user turns on Screen Recording; whether that worked.
 pub fn open_screen_recording_settings() -> bool {
-    let page = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
+    open_system_settings("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+}
+
+/// Open the list of the shortcuts macOS uses itself, where the user turns off those for screenshots; whether that worked.
+#[cfg(not(test))]
+pub fn open_keyboard_shortcuts_settings() -> bool {
+    open_system_settings("x-apple.systempreferences:com.apple.preference.keyboard?Shortcuts")
+}
+
+fn open_system_settings(page: &str) -> bool {
     cfg!(target_os = "macos") && std::process::Command::new("open").arg(page).status().is_ok_and(|s| s.success())
+}
+
+/// One of the shortcuts macOS uses itself, as the user has set it.
+pub struct SystemShortcut {
+    pub id: i64,
+    pub enabled: bool,
+    /// Key code and modifier flags, where macOS stored them.
+    pub keys: Option<(i64, i64)>,
+}
+
+/// The system shortcuts that were changed at some point, as they are now; macOS does not store the others.
+#[cfg(all(target_os = "macos", not(test)))]
+pub fn changed_system_shortcuts() -> Vec<SystemShortcut> {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString, NSUserDefaults, ns_string};
+
+    fn dictionary(value: Retained<AnyObject>) -> Option<Retained<NSDictionary>> {
+        value.downcast().ok()
+    }
+    // Scripts that change the shortcuts with `defaults write` often store numbers as text.
+    fn number(value: &AnyObject) -> Option<i64> {
+        match value.downcast_ref::<NSNumber>() {
+            Some(number) => Some(number.as_i64()),
+            None => value.downcast_ref::<NSString>()?.to_string().trim().parse().ok(),
+        }
+    }
+    fn keys(shortcut: &NSDictionary) -> Option<(i64, i64)> {
+        let value = dictionary(shortcut.objectForKey(ns_string!("value"))?)?;
+        let parameters = value.objectForKey(ns_string!("parameters"))?.downcast::<NSArray>().ok()?.to_vec();
+        Some((number(parameters.get(1)?)?, number(parameters.get(2)?)?))
+    }
+
+    let all = NSUserDefaults::standardUserDefaults()
+        .persistentDomainForName(ns_string!("com.apple.symbolichotkeys"))
+        .and_then(|domain| domain.objectForKey(ns_string!("AppleSymbolicHotKeys")))
+        .and_then(dictionary);
+    let Some(all) = all else { return Vec::new() };
+    let (ids, shortcuts) = all.to_vecs();
+    let shortcut = |(id, shortcut): (Retained<AnyObject>, Retained<AnyObject>)| {
+        let shortcut = dictionary(shortcut)?;
+        let enabled = shortcut.objectForKey(ns_string!("enabled")).and_then(|on| number(&on)) != Some(0);
+        Some(SystemShortcut { id: number(&id)?, enabled, keys: keys(&shortcut) })
+    };
+    ids.into_iter().zip(shortcuts).filter_map(shortcut).collect()
+}
+
+#[cfg(not(any(target_os = "macos", test)))]
+pub fn changed_system_shortcuts() -> Vec<SystemShortcut> {
+    Vec::new()
 }
 
 /// Keep the windows out of the Dock (macOS), like the tray daemon. The app bundle says the same in its
@@ -61,4 +120,32 @@ pub fn menu_bar_only() -> Option<eframe::EventLoopBuilderHook> {
 #[cfg(not(target_os = "macos"))]
 pub fn menu_bar_only() -> Option<eframe::EventLoopBuilderHook> {
     None
+}
+
+#[cfg(test)]
+pub use stand_in::{changed_system_shortcuts, open_keyboard_shortcuts_settings};
+
+/// Stands in for the macOS settings in tests, which must not depend on the user's own.
+#[cfg(test)]
+pub mod stand_in {
+    use std::cell::Cell;
+
+    use super::SystemShortcut;
+
+    thread_local! {
+        /// Whether the user has turned off the shortcuts with Shift+Cmd+3, 4 and 5.
+        pub static TURNED_OFF: Cell<bool> = const { Cell::new(false) };
+        /// How often the list of shortcuts was opened.
+        pub static OPENED: Cell<u32> = const { Cell::new(0) };
+    }
+
+    pub fn changed_system_shortcuts() -> Vec<SystemShortcut> {
+        let off: &[i64] = if TURNED_OFF.get() { &[28, 30, 184] } else { &[] };
+        off.iter().map(|&id| SystemShortcut { id, enabled: false, keys: None }).collect()
+    }
+
+    pub fn open_keyboard_shortcuts_settings() -> bool {
+        OPENED.set(OPENED.get() + 1);
+        true
+    }
 }

@@ -32,6 +32,12 @@ xcap = { workspace = true }
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 enigo = { workspace = true }
 
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+auto-launch = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-registry = { workspace = true }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 wl-clipboard-rs = { workspace = true }
 x11rb = { workspace = true, features = ["randr", "res"] }

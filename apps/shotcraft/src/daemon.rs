@@ -16,8 +16,8 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::WindowId;
 
 use shotcraft_engine::config::{Settings, State, run_dir};
-use shotcraft_engine::{capture, share};
-use shotcraft_ui_egui::{theme, welcome};
+use shotcraft_engine::{autostart, capture, share};
+use shotcraft_ui_egui::{mac_keys, theme, welcome};
 
 enum UserEvent {
     Hotkey(GlobalHotKeyEvent),
@@ -130,6 +130,9 @@ impl Daemon {
         }
         self.apply_hotkeys(&settings);
         self.settings_mtime = Settings::modified();
+        if let Err(e) = autostart::refresh() {
+            eprintln!("could not update the login item: {e}");
+        }
         if !State::load().welcomed || !capture::screen_access() {
             share::spawn(["welcome"]);
         }
@@ -208,6 +211,7 @@ impl ApplicationHandler<UserEvent> for Daemon {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if Instant::now() >= self.next_check {
+            mac_keys::poll();
             self.reload_if_changed();
             self.next_check = Instant::now() + Duration::from_secs(2);
         }

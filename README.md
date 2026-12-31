@@ -94,6 +94,9 @@ The builds are not code-signed yet, so Windows and macOS ask you to confirm the 
 | Windows 10 and 11, x64 and arm64 | `.msi` installer, `.zip` | When SmartScreen says "Windows protected your PC", choose More info, then Run anyway. The installer adds ShotCraft to the Start menu. |
 | macOS 11 or later, Apple silicon and Intel | `.dmg` | Drag ShotCraft to Applications and open it. When macOS says it cannot verify the app, open System Settings, Privacy & Security, and choose Open Anyway. |
 
+To start ShotCraft when you log in, turn on Start at login in the welcome window or in Settings, General.
+On a Mac this needs macOS 13 or later.
+
 ## Building
 
 Build from source with Rust 1.95 or newer (<https://rustup.rs>).
@@ -121,6 +124,8 @@ The launcher's right-click menu offers the capture modes directly.
 - macOS: ShotCraft asks for the Screen Recording permission on its first start.
   The builds are not code-signed yet, so macOS may want it again after an update: remove ShotCraft from the list in the privacy settings, then add it again.
   Auto-scroll in scrolling capture also needs Accessibility permission, because it moves the pointer and scrolls.
+  To use the Mac's own screenshot keys, Shift+Cmd+3, 4 and 5, choose Use These Keys in the welcome window or in Settings, Shortcuts.
+  macOS keeps these keys until you turn off its three screenshot shortcuts, so ShotCraft opens that list and takes the keys once they are off.
   If you choose your own shortcuts, include Control or Command: macOS holds back all others while an app protects what you type, such as a terminal with Secure Keyboard Entry.
   VoiceOver uses Control+Option for its own commands, as ShotCraft's default shortcuts do.
   If you use VoiceOver, choose other shortcuts in ShotCraft's settings, or set the VoiceOver modifier to Caps Lock in VoiceOver Utility.

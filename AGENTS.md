@@ -86,6 +86,7 @@ For platform-specific code, also check the other targets, for example with `carg
 Run the real binary and look at the result.
 On Linux a headless X server works: start `Xvfb :77 -screen 0 1920x1080x24` and a window manager, set `DISPLAY`, point `SHOTCRAFT_HOME` at a scratch directory, launch subcommands, drive them with XTest, and screenshot the root window.
 `SHOTCRAFT_HOME` replaces the settings and data folders on every OS, so tests and scratch runs never touch a real user's captures.
+Such a run does not show the Start at login switch, because login items belong to the real user; on Linux, test the switch with a scratch `HOME` instead.
 Give egui at least 50 ms between synthetic input events or it misses keys.
 
 A pull request that changes what users see needs pictures: before and after, in the light and dark theme, and of every state it adds.

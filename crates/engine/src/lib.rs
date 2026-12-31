@@ -2,6 +2,7 @@
 //! sharing (clipboard, save, upload, launching other modes). No UI toolkit or dialogs here.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+pub mod autostart;
 pub mod capture;
 pub mod config;
 pub mod history;
@@ -10,6 +11,10 @@ pub mod ops;
 pub mod share;
 
 pub use shotcraft_doc as doc;
+
+/// Desktop app id: the window class on X11, the app id on Wayland, and the name of the
+/// desktop entries and theme icons on Linux.
+pub const APP_ID: &str = "io.github.mmartinez.shotcraft";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -33,6 +38,9 @@ pub enum Error {
     NoSuchDisplay(usize),
     #[error("area is outside the image ({width}×{height})")]
     AreaOutside { width: u32, height: u32 },
+    #[cfg(not(target_os = "linux"))]
+    #[error("look for ShotCraft under login items in your system's settings ({0})")]
+    LoginItem(#[from] auto_launch::Error),
     #[error("clipboard: {0}")]
     Clipboard(#[from] arboard::Error),
     #[error("network: {0}")]

@@ -21,6 +21,7 @@ shotcraft-ui-egui = { path = "crates/ui-egui" }
 anyhow = "1"
 # eframe's clipboard feature turns on the Wayland backend anyway; the engine copies to match it.
 arboard = { version = "3.7", features = ["wayland-data-control"] }
+auto-launch = "0.6"
 # Already in the tree through rustls; used for SHA-256 of the OCR models.
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 base64 = "0.23"
@@ -57,11 +58,13 @@ xcap = "0.9"
 # platform-specific
 drag = "2"
 embed-manifest = "1.5"
+# Already in the tree through auto-launch, which writes the login item on Windows but cannot read it back.
+windows-registry = "0.6"
 wl-clipboard-rs = "0.9"
 x11rb = "0.14"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSResponder", "NSWindow"] }
-objc2-foundation = { version = "0.3", features = ["NSArray"] }
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSDictionary", "NSString", "NSUserDefaults", "NSValue"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEvent", "CGEventTypes", "CGWindow"] }
 
 [workspace.lints.rust]
