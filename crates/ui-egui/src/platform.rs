@@ -30,6 +30,19 @@ pub fn is_active() -> bool {
     false
 }
 
+/// Stop being the active app (macOS).
+#[cfg(target_os = "macos")]
+pub fn step_back() {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+    if let Some(mtm) = MainThreadMarker::new() {
+        NSApplication::sharedApplication(mtm).deactivate();
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn step_back() {}
+
 /// Bring a new window in front of the other apps' (macOS). The tray daemon and the other modes start every
 /// window, not the user, so macOS leaves it behind the app in use, where a full-screen window hides it.
 #[cfg(target_os = "macos")]

@@ -288,7 +288,8 @@ impl StartAtLogin {
     pub(crate) fn show(&mut self, ui: &mut Ui) {
         let Some(mut on) = self.on else { return };
         let mut changed = false;
-        group(ui, "", |rows| changed = rows.switch("Start at login", Some("Your shortcuts work as soon as you log in"), &mut on).changed());
+        let help = (!on_wayland()).then_some("Your shortcuts work as soon as you log in");
+        group(ui, "", |rows| changed = rows.switch("Start at login", help, &mut on).changed());
         if !changed {
             return;
         }

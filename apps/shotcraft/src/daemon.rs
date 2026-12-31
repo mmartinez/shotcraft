@@ -213,11 +213,12 @@ impl ApplicationHandler<UserEvent> for Daemon {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        // macOS starts no second ShotCraft when the user opens it again, but makes this one the active app. The window
-        // that opens then takes over, so the next time counts again. Nothing else makes this the active app: neither
-        // the menu of the icon nor closing one of ShotCraft's windows, which all belong to other processes.
+        // macOS starts no second ShotCraft when the user opens it again, but makes this one the active app. Nothing
+        // else does: the daemon has no window that macOS could go back to, and the menu of its icon leaves the app in
+        // use active.
         let was_active = std::mem::replace(&mut self.active, platform::is_active());
         if self.active && !was_active {
+            platform::step_back(); // Or macOS would have nothing to activate the next time.
             share::spawn(["welcome"]);
         }
         if Instant::now() >= self.next_check {

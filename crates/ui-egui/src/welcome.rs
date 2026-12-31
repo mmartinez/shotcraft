@@ -66,15 +66,15 @@ pub fn close() {
     let _ = std::fs::remove_file(current_window());
 }
 
-/// Exists from the moment the user goes to the privacy settings until the window is closed.
-fn at_the_settings() -> PathBuf {
+/// Exists while the window is open because the permission was missing.
+fn unfinished() -> PathBuf {
     run_dir().join("permission")
 }
 
-/// Whether macOS has restarted ShotCraft because the user turned on the permission, so the window has to go on.
-/// Says so once.
+/// Whether ShotCraft ended before the user had closed that window. macOS restarts it once the permission is turned on,
+/// and the window has to go on then. Says so once.
 pub fn goes_on() -> bool {
-    std::fs::remove_file(at_the_settings()).is_ok()
+    std::fs::remove_file(unfinished()).is_ok()
 }
 
 pub fn run() -> anyhow::Result<()> {
@@ -83,6 +83,9 @@ pub fn run() -> anyhow::Result<()> {
     let builder = egui::ViewportBuilder::default().with_title("ShotCraft").with_inner_size(SIZE).with_resizable(false);
     let try_it = Rc::new(Cell::new(false));
     let allowed = Arc::new(AtomicBool::new(capture::screen_access()));
+    if !allowed.load(Ordering::Relaxed) {
+        std::fs::write(unfinished(), "")?;
+    }
     let replaced = Arc::new(AtomicBool::new(false));
     let (app_try_it, app_allowed, app_replaced) = (try_it.clone(), allowed.clone(), replaced.clone());
     let login = StartAtLogin::ask();
@@ -108,7 +111,7 @@ pub fn run() -> anyhow::Result<()> {
     }
     // Only once the user has closed it: macOS restarts the app when the permission is turned on, and the window
     // should come back then to say that it worked.
-    let _ = std::fs::remove_file(at_the_settings());
+    let _ = std::fs::remove_file(unfinished());
     // Without the permission, the first start is not over.
     if allowed.load(Ordering::Relaxed) {
         State::update(|s| s.welcomed = true);
@@ -305,8 +308,8 @@ fn key_state(ui: &mut Ui, binding: &str, what: &str, used: MacUse) {
     painter.text(pos2(glyph.left() - 8.0, rect.center().y), Align2::RIGHT_CENTER, state, font, text);
 }
 
-/// The one shortcut to remember.
-fn shortcut(ui: &mut Ui, binding: &str) {
+/// The one shortcut to remember, and what to do with it.
+fn shortcut(ui: &mut Ui, binding: &str, text: &str) {
     const HEIGHT: f32 = 50.0;
     boxed(ui, |ui| {
         ui.vertical_centered(|ui| {
@@ -324,7 +327,7 @@ fn shortcut(ui: &mut Ui, binding: &str) {
                 response.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("Capture Area shortcut: {}", spoken(binding))));
                 keys.paint(ui, rect.left_center());
                 ui.add_space(12.0);
-                ui.label("Press these keys, then drag across an area");
+                ui.label(text);
             }
             ui.add_space(20.0);
         });
@@ -383,7 +386,6 @@ impl Welcome {
             |ui| {
                 if ui.add(primary("Open System Settings")).clicked() {
                     self.been_there = true;
-                    let _ = std::fs::write(at_the_settings(), "");
                     // Puts ShotCraft into the list.
                     capture::request_screen_access();
                     if !platform::open_screen_recording_settings() {
@@ -462,11 +464,14 @@ impl Welcome {
     }
 
     fn ready(&mut self, ui: &mut Ui) {
-        self.header(ui, "ShotCraft is ready", "It waits in the background for your shortcuts.");
         if on_wayland() {
+            self.header(ui, "ShotCraft is ready", "It runs in the background.");
             wayland_banner(ui);
         } else {
-            shortcut(ui, &self.settings.hotkeys.capture_area);
+            self.header(ui, "ShotCraft is ready", "It waits in the background for your shortcuts.");
+            let keys = &self.settings.hotkeys.capture_area;
+            let blocked = mac_keys::blocked(&self.settings.hotkeys).is_some_and(|blocked| blocked.has(keys));
+            shortcut(ui, keys, if blocked { "macOS still uses these keys for its own tool" } else { "Press these keys, then drag across an area" });
         }
         self.login.show(ui);
         info(ui, WHERE_IS_IT);
@@ -638,7 +643,9 @@ mod tests {
         };
         assert_eq!((count(&mut window, "Off"), count(&mut window, "Still on")), (2, 1));
         window.click("Not Now");
-        assert!(window.shows(READY) && window.shows("command"));
+        assert!(window.shows(READY) && window.shows("macOS still uses these keys for its own tool"));
+        stand_in::TURNED_OFF.set(&[28, 30]);
+        assert!(window.shows("Press these keys, then drag across an area"), "only another key is taken now");
         window.app = opened();
         assert!(!window.shows(READY), "the next window says it again");
         stand_in::TURNED_OFF.set(&stand_in::ALL);
@@ -683,6 +690,8 @@ mod tests {
             // Letters may reach a fraction of a pixel out of their line.
             assert!(at.left() > 23.0 && at.right() < 437.0, "{text} does not fit: {at}");
         }
+        let said = window.spoken();
+        assert!(said.iter().any(|text| text.starts_with("Capture Area shortcut: Ctrl ") && text.ends_with(" BracketLeft")), "{said:?}");
         save(|s| s.hotkeys.capture_area.clear());
         window.app = opened();
         assert!(window.shows("Capture Area has no shortcut"));

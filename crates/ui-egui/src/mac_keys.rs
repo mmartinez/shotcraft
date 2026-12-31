@@ -108,6 +108,11 @@ impl Blocked {
     pub(crate) fn by_screenshots(&self) -> bool {
         self.keys.iter().any(|(_, used)| *used == MacUse::Screenshots)
     }
+
+    /// Whether macOS answers these keys.
+    pub(crate) fn has(&self, keys: &str) -> bool {
+        self.keys.iter().any(|(key, used)| *used != MacUse::Nothing && same(key.binding, keys))
+    }
 }
 
 pub(crate) fn blocked(hotkeys: &Hotkeys) -> Option<Blocked> {
