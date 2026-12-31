@@ -79,7 +79,7 @@ pub fn tell(keys: &str, registered: bool) {
 }
 
 /// Whether the tray process has registered these keys for Capture Area. `None` while it has not tried yet.
-fn registered(keys: &str) -> Option<bool> {
+pub fn registered(keys: &str) -> Option<bool> {
     // One that started before an update to this version tells nothing.
     let Ok(told) = std::fs::read_to_string(capture_area_keys()) else { return Some(true) };
     let (registered, of) = told.split_once(' ')?;
@@ -500,7 +500,7 @@ impl Welcome {
             let hint = match registered {
                 _ if mac_keys::blocked(&self.settings.hotkeys).is_some_and(|blocked| blocked.has(keys)) => "macOS still uses these keys itself",
                 None => "One moment",
-                Some(false) => "These keys are taken. Choose others in Settings.",
+                Some(false) => "These keys are not available. Choose others in Settings.",
                 Some(true) => "Press these keys, then drag across an area",
             };
             shortcut(ui, keys, hint);
@@ -718,7 +718,7 @@ mod tests {
     #[test]
     fn a_shortcut_counts_only_once_the_tray_process_has_it() {
         const PRESS: &str = "Press these keys, then drag across an area";
-        const TAKEN: &str = "These keys are taken. Choose others in Settings.";
+        const UNAVAILABLE: &str = "These keys are not available. Choose others in Settings.";
         let Some(mut window) = window("a_shortcut_counts_only_once_the_tray_process_has_it", || State::update(|s| s.welcomed = true)) else { return };
         assert!(window.shows(READY) && window.shows(PRESS), "an older tray process tells nothing");
         tell("", false);
@@ -728,9 +728,9 @@ mod tests {
 
         save(|s| s.hotkeys.capture_area = "F9".into());
         assert!(window.shows("Almost ready") && window.shows("F9"));
-        assert!(!window.shows(READY) && !window.shows(PRESS) && !window.shows(TAKEN));
+        assert!(!window.shows(READY) && !window.shows(PRESS) && !window.shows(UNAVAILABLE));
         tell("F9", false);
-        let at = window.frame(&[]).into_iter().find_map(|(text, at)| (text == TAKEN).then_some(at)).unwrap();
+        let at = window.frame(&[]).into_iter().find_map(|(text, at)| (text == UNAVAILABLE).then_some(at)).unwrap();
         assert!(at.left() > 24.0 && at.right() < 436.0 && at.height() < 20.0, "it does not fit into one line: {at}");
         assert!(!window.shows(PRESS));
         tell("F9", true);

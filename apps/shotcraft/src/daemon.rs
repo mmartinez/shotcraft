@@ -81,21 +81,24 @@ pub fn run() -> anyhow::Result<()> {
     MenuEvent::set_event_handler(Some(move |e| {
         let _ = proxy.send_event(UserEvent::Menu(e));
     }));
-    let mut daemon = Daemon {
-        tray: None,
-        manager: None,
-        registered: Vec::new(),
-        hotkey_cmds: HashMap::new(),
-        settings_mtime: None,
-        next_check: Instant::now(),
-        active: true,
-        _lock: lock,
-    };
-    event_loop.run_app(&mut daemon)?;
+    event_loop.run_app(&mut Daemon::new(lock))?;
     Ok(())
 }
 
 impl Daemon {
+    fn new(lock: File) -> Self {
+        Self {
+            tray: None,
+            manager: None,
+            registered: Vec::new(),
+            hotkey_cmds: HashMap::new(),
+            settings_mtime: None,
+            next_check: Instant::now(),
+            active: true,
+            _lock: lock,
+        }
+    }
+
     /// Rebuild the tray menu from the current shortcuts. Each item's accelerator is a snapshot:
     /// changing a binding in Settings must replace the menu, not just the global hotkeys.
     fn build_menu(settings: &Settings) -> Menu {
@@ -143,7 +146,9 @@ impl Daemon {
     }
 
     fn apply_hotkeys(&mut self, settings: &Settings) {
-        let Some(manager) = &self.manager else { return };
+        let Some(manager) = &self.manager else {
+            return welcome::tell(&settings.hotkeys.capture_area, false);
+        };
         let _ = manager.unregister_all(&self.registered);
         self.registered.clear();
         self.hotkey_cmds.clear();
@@ -230,5 +235,33 @@ impl ApplicationHandler<UserEvent> for Daemon {
             self.next_check = Instant::now() + Duration::from_millis(if mac_keys::wanted() { 500 } else { 2000 });
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_check));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_window_learns_that_no_shortcut_can_work() {
+        // The answer goes into the home of the process, so this runs itself again with another one.
+        const CHILD: &str = "SHOTCRAFT_TEST_DAEMON";
+        if std::env::var_os(CHILD).is_none() {
+            let home = std::env::temp_dir().join(format!("shotcraft-daemon-{}", std::process::id()));
+            let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+            again.args(["--exact", "daemon::tests::the_window_learns_that_no_shortcut_can_work"]);
+            let out = again.env("SHOTCRAFT_HOME", &home).env(CHILD, "1").output().unwrap();
+            std::fs::remove_dir_all(&home).ok();
+            let report = String::from_utf8_lossy(&out.stdout);
+            return assert!(out.status.success() && report.contains("1 passed"), "{report}");
+        }
+        std::fs::create_dir_all(run_dir()).unwrap();
+        let settings = Settings::default();
+        let keys = &settings.hotkeys.capture_area;
+        welcome::tell("", false);
+        assert_eq!(welcome::registered(keys), None);
+        // The system has refused the hotkey manager.
+        Daemon::new(File::create(run_dir().join("daemon.lock")).unwrap()).apply_hotkeys(&settings);
+        assert_eq!(welcome::registered(keys), Some(false));
     }
 }
