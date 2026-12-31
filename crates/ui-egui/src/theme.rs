@@ -58,12 +58,26 @@ fn tuned(mut v: Visuals) -> Visuals {
         w.corner_radius = r;
     }
     v.widgets.inactive.bg_stroke = Stroke::NONE;
+    // egui's own grey for help text is too faint to read, and in dark windows its normal text is hardly brighter.
+    if v.dark_mode {
+        v.widgets.noninteractive.fg_stroke.color = Color32::from_gray(205);
+        v.widgets.inactive.fg_stroke.color = Color32::from_gray(215);
+        v.weak_text_color = Some(Color32::from_gray(150));
+    } else {
+        v.weak_text_color = Some(Color32::from_gray(110));
+    }
     v.selection.bg_fill = ACCENT;
     v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
-    v.hyperlink_color = ACCENT;
+    // The accent colour is hard to read as text in either theme.
+    v.hyperlink_color = if v.dark_mode { Color32::from_rgb(65, 156, 255) } else { Color32::from_rgb(0, 100, 210) };
     v.window_corner_radius = CornerRadius::same(12);
     v.menu_corner_radius = CornerRadius::same(10);
     v
+}
+
+/// Behind groups of settings, a little lighter than the window.
+pub fn box_fill(visuals: &Visuals) -> Color32 {
+    Color32::from_gray(if visuals.dark_mode { 36 } else { 252 })
 }
 
 pub fn hud_frame() -> Frame {
@@ -174,4 +188,27 @@ pub fn app_icon(size: u32) -> Option<(Vec<u8>, u32)> {
     let img = image::load_from_memory_with_format(PNG, image::ImageFormat::Png).ok()?.into_rgba8();
     let img = if img.width() == size { img } else { image::imageops::resize(&img, size, size, image::imageops::FilterType::Lanczos3) };
     Some((img.into_raw(), size))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// WCAG asks for a contrast of 4.5 to 1 for text of this size.
+    #[test]
+    fn text_is_readable_in_both_themes() {
+        let luminance = |color: Color32| {
+            let color = egui::Rgba::from(color);
+            0.2126 * color.r() + 0.7152 * color.g() + 0.0722 * color.b() + 0.05
+        };
+        for visuals in [tuned(Visuals::light()), tuned(Visuals::dark())] {
+            for (name, text) in [("help", visuals.weak_text_color()), ("normal", visuals.text_color()), ("link", visuals.hyperlink_color)] {
+                for background in [visuals.panel_fill, box_fill(&visuals)] {
+                    let (a, b) = (luminance(background.blend(text)), luminance(background));
+                    let contrast = a.max(b) / a.min(b);
+                    assert!(contrast >= 4.5, "{name} text, dark {}: {contrast:.1} to 1", visuals.dark_mode);
+                }
+            }
+        }
+    }
 }

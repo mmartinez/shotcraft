@@ -147,7 +147,7 @@ enum Cmd {
         #[arg(long)]
         tab: Option<String>,
     },
-    /// First steps: the permission macOS asks for, the shortcuts and where the icon is.
+    /// First steps: the permission macOS asks for, the choice of keys, and how to take a screenshot.
     #[command(hide = true)]
     Welcome,
     /// Exits with 0 if ShotCraft may record the screen.
