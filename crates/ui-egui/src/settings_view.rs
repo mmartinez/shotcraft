@@ -505,6 +505,7 @@ impl SettingsApp {
     }
 
     fn shortcuts(&mut self, ui: &mut Ui) {
+        let before = self.settings.hotkeys.clone();
         wayland_banner(ui);
         if let Some(row) = self.recording {
             let captured = ui.ctx().input(|i| {
@@ -518,13 +519,11 @@ impl SettingsApp {
                     Key::Escape => self.recording = None,
                     Key::Backspace => {
                         *self.settings.hotkeys.entries_mut()[row].2 = String::new();
-                        mac_keys::forget();
                         self.recording = None;
                     }
                     _ => {
                         if let Some(b) = binding(mods, key) {
                             *self.settings.hotkeys.entries_mut()[row].2 = b;
-                            mac_keys::forget();
                             self.recording = None;
                             self.shortcut_error = None;
                         } else {
@@ -555,7 +554,6 @@ impl SettingsApp {
                         ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
                     } else if ui.add_sized([24.0, 24.0], egui::Button::new(icon::X).frame(false)).on_hover_text("Remove shortcut").clicked() {
                         key.clear();
-                        mac_keys::forget();
                     }
                     let response = if recording == Some(row) {
                         ui.add(
@@ -583,6 +581,9 @@ impl SettingsApp {
         for e in errors.iter().chain(self.shortcut_error.iter()) {
             ui.add_space(4.0);
             ui.colored_label(ui.visuals().error_fg_color, e);
+        }
+        if self.settings.hotkeys != before {
+            mac_keys::forget();
         }
     }
 
