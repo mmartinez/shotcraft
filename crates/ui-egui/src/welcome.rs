@@ -66,7 +66,7 @@ pub fn close() {
     let _ = std::fs::remove_file(current_window());
 }
 
-/// Exists while the window is open because the permission was missing.
+/// Exists once the window has asked for the permission, until the user closes it.
 fn unfinished() -> PathBuf {
     run_dir().join("permission")
 }
@@ -83,9 +83,6 @@ pub fn run() -> anyhow::Result<()> {
     let builder = egui::ViewportBuilder::default().with_title("ShotCraft").with_inner_size(SIZE).with_resizable(false);
     let try_it = Rc::new(Cell::new(false));
     let allowed = Arc::new(AtomicBool::new(capture::screen_access()));
-    if !allowed.load(Ordering::Relaxed) {
-        std::fs::write(unfinished(), "")?;
-    }
     let replaced = Arc::new(AtomicBool::new(false));
     let (app_try_it, app_allowed, app_replaced) = (try_it.clone(), allowed.clone(), replaced.clone());
     let login = StartAtLogin::ask();
@@ -128,10 +125,15 @@ pub fn run() -> anyhow::Result<()> {
 /// Settings (`ui` reloads them), and a newer window or ShotCraft quitting, which both close this one.
 fn watch(ctx: egui::Context, allowed: Arc<AtomicBool>, replaced: Arc<AtomicBool>) {
     let me = std::process::id().to_string();
+    let mut asked = false;
     std::thread::spawn(move || {
         while std::fs::read_to_string(current_window()).is_ok_and(|id| id == me) {
             if cfg!(target_os = "macos") {
-                allowed.store(share::screen_access(), Ordering::Relaxed);
+                let access = share::screen_access();
+                if !access && !std::mem::replace(&mut asked, true) {
+                    let _ = std::fs::write(unfinished(), "");
+                }
+                allowed.store(access, Ordering::Relaxed);
             }
             ctx.request_repaint();
             std::thread::sleep(Duration::from_secs(1));
@@ -471,7 +473,7 @@ impl Welcome {
             self.header(ui, "ShotCraft is ready", "It waits in the background for your shortcuts.");
             let keys = &self.settings.hotkeys.capture_area;
             let blocked = mac_keys::blocked(&self.settings.hotkeys).is_some_and(|blocked| blocked.has(keys));
-            shortcut(ui, keys, if blocked { "macOS still uses these keys for its own tool" } else { "Press these keys, then drag across an area" });
+            shortcut(ui, keys, if blocked { "macOS still uses these keys itself" } else { "Press these keys, then drag across an area" });
         }
         self.login.show(ui);
         info(ui, WHERE_IS_IT);
@@ -643,7 +645,7 @@ mod tests {
         };
         assert_eq!((count(&mut window, "Off"), count(&mut window, "Still on")), (2, 1));
         window.click("Not Now");
-        assert!(window.shows(READY) && window.shows("macOS still uses these keys for its own tool"));
+        assert!(window.shows(READY) && window.shows("macOS still uses these keys itself"));
         stand_in::TURNED_OFF.set(&[28, 30]);
         assert!(window.shows("Press these keys, then drag across an area"), "only another key is taken now");
         window.app = opened();
