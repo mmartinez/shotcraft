@@ -287,10 +287,10 @@ impl Settings {
     }
 }
 
-/// `onto` with every top-level field and every single shortcut that `edited` changed relative to `base`.
+/// `disk` with every top-level field and every single shortcut that `edited` changed relative to `base`.
 /// `upload` is replaced whole: merged field by field, one window's token would go to another window's URL.
-pub fn merge_changes(onto: Settings, base: &Settings, edited: &Settings) -> Result<Settings> {
-    let mut out = serde_json::to_value(onto)?;
+fn merge_changes(disk: Settings, base: &Settings, edited: &Settings) -> Result<Settings> {
+    let mut out = serde_json::to_value(disk)?;
     merge_fields(&mut out, &serde_json::to_value(base)?, serde_json::to_value(edited)?);
     Ok(serde_json::from_value(out)?)
 }

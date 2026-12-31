@@ -1,18 +1,19 @@
 //! Settings window: a sidebar of pages, each a stack of grouped rows with the label on the left and its control on
 //! the right. Changes are saved immediately; the tray daemon reloads shortcuts on change.
 
+use std::path::PathBuf;
 use std::str::FromStr;
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
 use egui::{
     Align2, Color32, ComboBox, DragValue, FontFamily, FontId, Frame, Key, Margin, Modifiers, Response, RichText, Role, Sense, Stroke, StrokeKind, TextEdit,
-    TextureHandle, Ui, WidgetInfo, vec2,
+    TextureHandle, Ui, ViewportCommand, WidgetInfo, vec2,
 };
 use egui_phosphor::regular as icon;
 use global_hotkey::hotkey::HotKey;
 
-use shotcraft_engine::config::{self, ExportFormat, QuickAccessSide, Settings, WindowCaptureStyle};
+use shotcraft_engine::config::{self, ExportFormat, QuickAccessSide, Settings, WindowCaptureStyle, run_dir};
 use shotcraft_engine::doc::fonts;
 use shotcraft_engine::{autostart, share};
 
@@ -52,6 +53,9 @@ struct SettingsApp {
     settings: Settings,
     saved: Settings,
     modified: Option<SystemTime>,
+    /// What `current_window` says as long as no newer window opens: this process, or what was in there before if it
+    /// could not be written.
+    owner: Option<String>,
     tab: Tab,
     recording: Option<usize>,
     /// Why the last key combination was rejected while recording a shortcut.
@@ -60,10 +64,13 @@ struct SettingsApp {
     /// The last save failure; cleared by the next successful save.
     error: Option<String>,
     headers_text: String,
-    /// Numbers for the text fields of the upload page: URL and headers, file field, link in response. A new number
-    /// makes a new field, which cannot undo to its old text.
-    upload_fields: [u32; 3],
     icon: Option<TextureHandle>,
+}
+
+/// Names the process that shows Settings. A newer window writes itself in and the older one closes, because two
+/// windows would save old values over each other's changes.
+fn current_window() -> PathBuf {
+    run_dir().join("settings")
 }
 
 pub fn run(tab: Option<String>) -> anyhow::Result<()> {
@@ -71,15 +78,18 @@ pub fn run(tab: Option<String>) -> anyhow::Result<()> {
     // The Shortcuts page has one more group on macOS.
     let height = if cfg!(target_os = "macos") { 632.0 } else { 560.0 };
     let builder = egui::ViewportBuilder::default().with_title("ShotCraft Settings").with_inner_size(vec2(780.0, height)).with_resizable(false);
+    let me = std::process::id().to_string();
+    let claimed = std::fs::create_dir_all(run_dir()).and_then(|()| std::fs::write(current_window(), &me));
+    let owner = if claimed.is_ok() { Some(me) } else { std::fs::read_to_string(current_window()).ok() };
     let modified = Settings::modified();
     let settings = Settings::load();
     let login = StartAtLogin::ask();
     theme::run("shotcraft-settings", builder, move |ctx| SettingsApp {
         headers_text: settings.upload.headers.join("\n"),
-        upload_fields: [0; 3],
         saved: settings.clone(),
         settings,
         modified,
+        owner,
         tab,
         recording: None,
         shortcut_error: None,
@@ -446,34 +456,21 @@ fn nav_item(ui: &mut Ui, glyph: &str, label: &str, selected: bool) -> Response {
 }
 
 impl SettingsApp {
-    /// Takes over what `mac_keys::poll`, the tray daemon or another window has saved since the last look at the file.
-    /// A change that could not be saved here still waits, unless someone else has changed the same setting since.
-    fn follow(&mut self, modified: Option<SystemTime>, load: impl FnOnce() -> Settings) {
-        if modified == self.modified {
+    /// Whether a newer Settings window is open. This one then closes and saves nothing more.
+    fn replaced(&self) -> bool {
+        std::fs::read_to_string(current_window()).is_ok_and(|id| Some(id) != self.owner)
+    }
+
+    /// `mac_keys::poll` changes the shortcuts, here or in the tray daemon. Nothing else that this window shows is
+    /// changed elsewhere while it is open.
+    fn follow_shortcuts(&mut self, modified: Option<SystemTime>, load: impl FnOnce() -> Settings) {
+        // Without a time, the file cannot be read right now. A shortcut that could not be saved here still waits.
+        if modified.is_none() || modified == self.modified || self.settings.hotkeys != self.saved.hotkeys {
             return;
         }
         self.modified = modified;
-        let disk = load();
-        let settings = config::merge_changes(self.settings.clone(), &self.saved, &disk).unwrap_or_else(|_| disk.clone());
-        self.show(settings);
-        self.saved = disk;
-        if self.settings == self.saved {
-            self.error = None;
-        }
-    }
-
-    fn show(&mut self, settings: Settings) {
-        let (new, old) = (&settings.upload, &self.settings.upload);
-        // A token belongs to its URL: neither half a header nor undo may bring the old one to a new URL.
-        let endpoint = new.url != old.url || new.headers != old.headers;
-        if endpoint {
-            self.headers_text = new.headers.join("\n");
-        }
-        let changed = [endpoint, new.file_field != old.file_field, new.response_path != old.response_path];
-        for (field, changed) in self.upload_fields.iter_mut().zip(changed) {
-            *field += u32::from(changed);
-        }
-        self.settings = settings;
+        self.saved.hotkeys = load().hotkeys;
+        self.settings.hotkeys = self.saved.hotkeys.clone();
     }
 
     fn general(&mut self, ui: &mut Ui) {
@@ -629,20 +626,16 @@ impl SettingsApp {
     fn upload(&mut self, ui: &mut Ui) {
         let u = &mut self.settings.upload;
         let headers_text = &mut self.headers_text;
-        let [endpoint, file_field, response_path] = self.upload_fields;
         group(ui, "Endpoint", |rows| {
             rows.row("URL", Some("https, or http to this computer only"), |ui| {
-                ui.add(TextEdit::singleline(&mut u.url).id_salt(("url", endpoint)).hint_text("https://example.com/upload").desired_width(280.0))
+                ui.add(TextEdit::singleline(&mut u.url).hint_text("https://example.com/upload").desired_width(280.0))
             });
-            rows.row("File field", Some("Form field that carries the image"), |ui| {
-                ui.add(TextEdit::singleline(&mut u.file_field).id_salt(("file-field", file_field)).desired_width(140.0))
-            });
+            rows.row("File field", Some("Form field that carries the image"), |ui| ui.add(TextEdit::singleline(&mut u.file_field).desired_width(140.0)));
             rows.row("Link in response", Some("JSON path such as data.link; empty uses the whole response"), |ui| {
-                ui.add(TextEdit::singleline(&mut u.response_path).id_salt(("link", response_path)).hint_text("data.link").desired_width(140.0))
+                ui.add(TextEdit::singleline(&mut u.response_path).hint_text("data.link").desired_width(140.0))
             });
             rows.block("Headers", "One per line, such as Authorization: Bearer followed by your token", |ui| {
-                let field = TextEdit::multiline(headers_text).id_salt(("headers", endpoint)).hint_text("Authorization: Bearer …");
-                if ui.add(field.desired_rows(3).desired_width(f32::INFINITY)).changed() {
+                if ui.add(TextEdit::multiline(headers_text).hint_text("Authorization: Bearer …").desired_rows(3).desired_width(f32::INFINITY)).changed() {
                     u.headers = headers_text.lines().map(str::trim).filter(|l| l.contains(':')).map(str::to_owned).collect();
                 }
             });
@@ -686,10 +679,17 @@ impl SettingsApp {
 }
 
 impl eframe::App for SettingsApp {
+    /// Runs before every `ui`, and without it while the window is covered or minimized.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        ctx.request_repaint_after(Duration::from_secs(1)); // to follow what happens outside the window
+        if self.replaced() {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+    }
+
     fn ui(&mut self, root: &mut Ui, _frame: &mut eframe::Frame) {
-        root.ctx().request_repaint_after(Duration::from_secs(1)); // to follow what happens outside the window
         mac_keys::poll();
-        self.follow(Settings::modified(), Settings::load);
+        self.follow_shortcuts(Settings::modified(), Settings::load);
         self.login.poll(root.ctx());
         let sidebar = Frame::side_top_panel(root.style()).inner_margin(Margin::symmetric(10, 14));
         egui::Panel::left("tabs").exact_size(188.0).resizable(false).frame(sidebar).show(root, |ui| {
@@ -725,14 +725,14 @@ impl eframe::App for SettingsApp {
                 });
             });
         });
-        if self.settings != self.saved {
+        if self.settings != self.saved && !self.replaced() {
             if self.settings.hotkeys != self.saved.hotkeys {
                 mac_keys::forget();
             }
             // Only what changed here goes to disk, over the newest settings, so an editor's palette or preset edits survive.
             match self.settings.save_changes(&self.saved) {
                 Ok(merged) => {
-                    self.show(merged.clone());
+                    self.settings = merged.clone();
                     self.saved = merged;
                     self.error = None;
                 }
@@ -744,8 +744,6 @@ impl eframe::App for SettingsApp {
 
 #[cfg(test)]
 mod tests {
-    use shotcraft_engine::config::UploadSettings;
-
     use super::*;
 
     #[test]
@@ -759,115 +757,40 @@ mod tests {
         assert!(binding(Modifiers::NONE, Key::F9).is_some(), "bare F-keys are allowed");
     }
 
-    fn app(settings: &Settings) -> SettingsApp {
-        SettingsApp {
-            headers_text: settings.upload.headers.join("\n"),
-            upload_fields: [0; 3],
-            saved: settings.clone(),
-            settings: settings.clone(),
+    #[test]
+    fn new_shortcuts_show_and_what_could_not_be_saved_waits() {
+        let mut app = SettingsApp {
+            settings: Settings::default(),
+            saved: Settings::default(),
             modified: None,
-            tab: Tab::Cloud,
+            owner: None,
+            tab: Tab::Shortcuts,
             recording: None,
             shortcut_error: None,
             login: StartAtLogin { on: None, left: false },
             error: None,
+            headers_text: String::new(),
             icon: None,
-        }
-    }
+        };
+        let at = |seconds| Some(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds));
+        let area = |keys: &str| {
+            let mut settings = Settings::default();
+            settings.hotkeys.capture_area = keys.into();
+            settings
+        };
+        app.settings.timer_seconds = 7; // could not be saved
+        app.follow_shortcuts(at(1), || area("F14"));
+        assert_eq!((app.settings.hotkeys.capture_area.as_str(), app.settings.timer_seconds), ("F14", 7));
+        assert_eq!(app.saved.hotkeys, app.settings.hotkeys, "not a change to save");
+        app.follow_shortcuts(None, Settings::default);
+        assert_eq!(app.settings.hotkeys.capture_area, "F14", "the file cannot be read");
 
-    /// Another window saves `settings`, at a time of its own.
-    fn saved_elsewhere(app: &mut SettingsApp, settings: &Settings) {
-        let last = app.modified.unwrap_or(SystemTime::UNIX_EPOCH);
-        app.follow(Some(last + Duration::from_secs(1)), || settings.clone());
-    }
-
-    #[test]
-    fn what_could_not_be_saved_waits_but_gives_way_to_newer_settings() {
-        let mut disk = Settings::default();
-        let mut app = app(&disk);
-        // The save of these failed.
-        app.settings.upload.url = "https://draft.example/upload".into();
-        app.settings.hotkeys.capture_text = "F13".into();
-        app.settings.timer_seconds = 7;
-
-        disk.hotkeys.capture_area = "F14".into();
-        saved_elsewhere(&mut app, &disk);
-        assert_eq!(app.settings.hotkeys.capture_area, "F14", "a new shortcut shows");
-        assert_eq!(app.settings.upload.url, "https://draft.example/upload", "nobody else has changed the upload settings");
-
-        disk.upload.url = "https://newer.example/upload".into();
-        disk.timer_seconds = 9;
-        saved_elsewhere(&mut app, &disk);
-        assert_eq!(app.settings.upload, disk.upload);
-        assert_eq!(app.settings.timer_seconds, 9);
-        assert_eq!(app.settings.hotkeys.capture_text, "F13", "still waits");
-        assert_eq!(app.saved, disk, "so the next try writes only what still waits");
-    }
-
-    /// Opens the upload page without a window and puts the cursor into one of its text fields, counted from the top.
-    fn cursor_in(app: &mut SettingsApp, field: usize) -> egui::Context {
-        let ctx = egui::Context::default();
-        theme::setup(&ctx);
-        for _ in 0..=field {
-            press(&ctx, app, Key::Tab, Modifiers::NONE);
-        }
-        ctx
-    }
-
-    fn send(ctx: &egui::Context, app: &mut SettingsApp, event: egui::Event) {
-        // Later every time, so that the text fields remember every state.
-        let time = Some(ctx.input(|i| i.time) + 2.0);
-        let input = egui::RawInput { time, events: vec![event], ..Default::default() };
-        ctx.run_ui(input, |ui| app.upload(ui)).textures_delta.clear();
-    }
-
-    fn press(ctx: &egui::Context, app: &mut SettingsApp, key: Key, modifiers: Modifiers) {
-        send(ctx, app, egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
-    }
-
-    #[test]
-    fn undo_never_brings_back_what_another_window_has_replaced() {
-        type Replace = fn(&mut UploadSettings);
-        let cases: [(usize, Replace); 5] = [
-            (0, |u| u.url = "https://new.example".into()),
-            (1, |u| u.file_field = "new".into()),
-            (2, |u| u.response_path = "new".into()),
-            (3, |u| u.headers = vec!["Token: new".into()]),
-            (3, |u| u.url = "https://new.example".into()), // which the old token must never reach
-        ];
-        for (field, replace) in cases {
-            let old = UploadSettings { url: "https://old.example".into(), headers: vec!["Token: old".into()], ..Default::default() };
-            let mut app = app(&Settings { upload: old.clone(), ..Default::default() });
-            let ctx = cursor_in(&mut app, field);
-            send(&ctx, &mut app, egui::Event::Text("er".into()));
-            assert_ne!(app.settings.upload, old, "typing into field {field}");
-            press(&ctx, &mut app, Key::Z, Modifiers::COMMAND);
-            assert_eq!(app.settings.upload, old, "undo in field {field}");
-            send(&ctx, &mut app, egui::Event::Text("er".into()));
-            app.saved = app.settings.clone();
-
-            let mut settings = app.saved.clone();
-            replace(&mut settings.upload);
-            saved_elsewhere(&mut app, &settings);
-            press(&ctx, &mut app, Key::Z, Modifiers::COMMAND);
-            assert_eq!(app.settings.upload, settings.upload, "undo in field {field} after another window");
-        }
-    }
-
-    #[test]
-    fn half_a_header_stays_until_the_url_or_a_token_changes_elsewhere() {
-        let mut settings = Settings::default();
-        settings.upload.headers = vec!["Token: old".into()];
-        let mut app = app(&settings);
-        let ctx = cursor_in(&mut app, 3);
-        send(&ctx, &mut app, egui::Event::Text("\nX-He".into()));
-        settings.upload.file_field = "photo".into();
-        saved_elsewhere(&mut app, &settings);
-        send(&ctx, &mut app, egui::Event::Text("ader".into()));
-        assert_eq!(app.headers_text, "Token: old\nX-Header", "the cursor stays, too");
-        settings.upload.url = "https://new.example".into();
-        saved_elsewhere(&mut app, &settings);
-        assert_eq!(app.headers_text, "Token: old", "it can hold the token for the old URL");
+        app.settings.hotkeys.capture_text = "F13".into(); // could not be saved either
+        app.follow_shortcuts(at(2), || area("F15"));
+        assert_eq!(app.settings.hotkeys.capture_text, "F13");
+        app.settings.hotkeys = app.saved.hotkeys.clone(); // taken back
+        app.follow_shortcuts(at(2), || area("F15"));
+        assert_eq!(app.settings.hotkeys.capture_area, "F15", "not missed meanwhile");
     }
 
     #[test]
