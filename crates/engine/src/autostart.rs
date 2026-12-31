@@ -222,17 +222,18 @@ mod tests {
         assert_eq!(program(""), None);
     }
 
-    /// The configuration folder is the same for a whole process, so this runs itself again with one of its own.
+    /// The home folder is the same for a whole process, so this runs itself again with one of its own. It does not set
+    /// `XDG_CONFIG_HOME`: a relative path there is ignored, and the test would change the user's own entry.
     #[cfg(target_os = "linux")]
     #[test]
     fn the_switch_adds_and_removes_the_entry() {
         const CHILD: &str = "SHOTCRAFT_TEST_AUTOSTART";
         if std::env::var_os(CHILD).is_none() {
-            let config = std::env::temp_dir().join(format!("shotcraft-autostart-{}", std::process::id()));
+            let home = std::env::temp_dir().join(format!("shotcraft-autostart-{}", std::process::id()));
             let mut again = std::process::Command::new(std::env::current_exe().unwrap());
             again.args(["--exact", "autostart::tests::the_switch_adds_and_removes_the_entry"]);
-            let out = again.env("XDG_CONFIG_HOME", &config).env_remove("SHOTCRAFT_HOME").env(CHILD, "1").output().unwrap();
-            std::fs::remove_dir_all(&config).ok();
+            let out = again.env("HOME", &home).env_remove("XDG_CONFIG_HOME").env_remove("SHOTCRAFT_HOME").env(CHILD, "1").output().unwrap();
+            std::fs::remove_dir_all(&home).ok();
             let report = String::from_utf8_lossy(&out.stdout);
             assert!(out.status.success() && report.contains("1 passed"), "{report}");
             return;
