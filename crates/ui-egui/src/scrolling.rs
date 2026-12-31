@@ -22,6 +22,8 @@ use crate::theme;
 
 const MAX_HEIGHT: u32 = 40_000;
 const PANEL: egui::Vec2 = vec2(270.0, 330.0);
+/// Frames in a row without a match before the panel says so; a page drawn halfway is soon over.
+const LOST_AFTER: u32 = 3;
 
 /// Region in logical coordinates (for placing windows around it).
 fn region_logical(shot: &MonitorShot, r: IRect) -> Rect {
@@ -53,6 +55,10 @@ struct Shared {
     autoscroll: bool,
     stop: bool,
     unchanged: u32,
+    /// Frames in a row that matched nothing.
+    lost: u32,
+    /// Auto-scroll stopped because of that.
+    auto_gave_up: bool,
     reached_end: bool,
     preview: Option<RgbaImage>,
     error: Option<String>,
@@ -111,10 +117,12 @@ fn capture_loop(shared: Arc<Mutex<Shared>>, monitor_id: u32, rect: IRect, center
     };
     // Created on first auto-scroll: on macOS it needs the Accessibility permission, plain capture does not.
     let mut enigo: Option<enigo::Enigo> = None;
+    // Wheel notches auto-scroll sends at once, how many it sent last, and the pixels one moved the content by at most.
+    let (mut notches, mut sent, mut notch_height) = (1, 0, 0);
     loop {
-        let (stop, running, auto) = {
+        let (stop, running) = {
             let s = lock(&shared);
-            (s.stop, s.running, s.autoscroll)
+            (s.stop, s.running)
         };
         if stop {
             return;
@@ -132,17 +140,32 @@ fn capture_loop(shared: Arc<Mutex<Shared>>, monitor_id: u32, rect: IRect, center
                 let pushed = stitcher.push(frame);
                 let full = stitcher.is_full();
                 s.unchanged = if pushed == Push::Unchanged { s.unchanged + 1 } else { 0 };
-                if matches!(pushed, Push::Appended(_)) {
+                s.lost = if pushed == Push::NoMatch { s.lost + 1 } else { 0 };
+                s.auto_gave_up &= s.lost > 0;
+                if let Push::Appended(rows) = pushed {
                     s.preview = s.stitcher.as_ref().and_then(|st| st.tail(1400));
+                    if sent > 0 {
+                        // At most half of the area at once: what is left must be enough to match by.
+                        notch_height = rows.div_ceil(sent).max(notch_height);
+                        notches = (rect.h as usize / 2 / notch_height.max(1)).clamp(1, 3);
+                    }
                 }
                 if full || (s.autoscroll && s.unchanged >= 3) {
                     s.running = false;
                     s.reached_end = true;
                 }
+                if s.autoscroll && s.lost >= LOST_AFTER {
+                    s.autoscroll = false;
+                    s.auto_gave_up = true;
+                }
             }
             Err(e) => s.error = Some(e.to_string()),
         }
+        let (auto, lost) = (s.autoscroll && s.running, s.lost > 0);
         drop(s);
+        if !auto {
+            sent = 0;
+        }
         if auto {
             if enigo.is_none() {
                 match enigo::Enigo::new(&enigo::Settings::default()) {
@@ -154,9 +177,11 @@ fn capture_loop(shared: Arc<Mutex<Shared>>, monitor_id: u32, rect: IRect, center
                     }
                 }
             }
-            if let Some(e) = enigo.as_mut() {
+            // Going on after a lost frame would only widen the gap.
+            if let Some(e) = enigo.as_mut().filter(|_| !lost) {
                 let _ = e.move_mouse(center.0, center.1, Coordinate::Abs);
-                let _ = e.scroll(3, Axis::Vertical);
+                let _ = e.scroll(notches as i32, Axis::Vertical);
+                sent = notches;
             }
             std::thread::sleep(Duration::from_millis(350));
         } else {
@@ -214,13 +239,13 @@ impl eframe::App for Session {
             return;
         }
         self.frame_windows(ctx);
-        let (running, auto, reached_end, height, error, preview) = {
+        let (running, auto, reached_end, lost, auto_gave_up, height, error, preview) = {
             let mut s = lock(&self.shared);
             if s.error.is_none() && !s.stop && self.worker.as_ref().is_some_and(|w| w.is_finished()) {
                 s.error = Some("capture stopped unexpectedly".into());
             }
             let height = s.stitcher.as_ref().map_or(0, Stitcher::height);
-            (s.running, s.autoscroll, s.reached_end, height, s.error.clone(), s.preview.take())
+            (s.running, s.autoscroll, s.reached_end, s.lost >= LOST_AFTER, s.auto_gave_up, height, s.error.clone(), s.preview.take())
         };
         if let Some(p) = preview {
             let ci = egui::ColorImage::from_rgba_unmultiplied([p.width() as usize, p.height() as usize], p.as_raw());
@@ -239,13 +264,17 @@ impl eframe::App for Session {
             let status = match (&error, running, reached_end, auto) {
                 (Some(e), ..) => format!("Error: {e}"),
                 (_, _, true, _) => "Reached the end. Press Done.".into(),
+                (_, true, ..) if auto_gave_up => "Auto-scroll lost track. Choose a taller area, or scroll back up and go on by hand.".into(),
+                (_, true, ..) if lost => "Lost track. Scroll back up to where the preview ends, then go slower.".into(),
                 (_, true, _, true) => "Auto-scrolling…".into(),
                 (_, true, _, false) => "Scroll the content slowly.".into(),
                 _ => "Press Start, then scroll.".into(),
             };
-            ui.label(RichText::new(status).color(theme::HUD_MUTED));
+            let status = ui.label(RichText::new(status).color(if lost { theme::WARNING } else { theme::HUD_MUTED }));
             ui.label(RichText::new(format!("{height} px captured")).color(theme::HUD_MUTED).size(12.0));
-            let avail = vec2(ui.available_width(), 170.0);
+            // A status of several lines takes its room from the preview, or it would push the buttons out of the panel.
+            let more_lines = status.rect.height() - ui.text_style_height(&egui::TextStyle::Body);
+            let avail = vec2(ui.available_width(), (170.0 - more_lines).max(0.0));
             let (rect, _) = ui.allocate_exact_size(avail, egui::Sense::hover());
             ui.painter().rect_filled(rect, 8, Color32::from_black_alpha(90));
             if let Some(tex) = &self.preview_tex {

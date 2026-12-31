@@ -1,20 +1,28 @@
 //! Joins successive frames of a scrolling region into one tall image.
 //!
-//! Each frame is matched against the previous one by row hashes: the scroll offset is the
-//! shift that makes the most rows line up. Rows that stay put in both frames at the top
-//! (sticky headers) and bottom (sticky footers) are excluded from matching; the header is
-//! kept once from the first frame and the footer once from the last.
+//! Each row is hashed in cells, and each frame is matched against the previous one: the scroll
+//! offset is the shift that makes the most rows line up. Cells that stay put in both frames
+//! (sticky headers and footers, sidebars) say nothing about it, and columns at the sides with
+//! little of their own (a scroll bar) are left out. A sticky header is kept once from the first
+//! frame and the footer once from the last.
+
+use std::ops::Range;
 
 use image::RgbaImage;
 
 const MIN_SCORE: f32 = 0.85;
 const MIN_COMPARED_ROWS: usize = 6;
+/// Cells per row at most, and the least width of one in pixels.
+const MAX_CELLS: usize = 32;
+const MIN_CELL_WIDTH: usize = 8;
+/// The bit of a cell's hash that says the cell looks like the one above it.
+const PLAIN: u64 = 1;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Push {
     /// `n` new rows were appended.
     Appended(usize),
-    /// The frame matches the previous one (not scrolled yet, or the end was reached).
+    /// The frame shows nothing new (not scrolled yet, scrolled back a little, or the end was reached).
     Unchanged,
     /// No reliable offset; the frame was ignored.
     NoMatch,
@@ -32,21 +40,32 @@ pub struct Stitcher {
 
 struct Frame {
     img: RgbaImage,
-    hashes: Vec<u64>,
-    uniform: Vec<bool>,
+    /// Cell hashes, `cells_per_row` for each row.
+    cells: Vec<u64>,
+    cells_per_row: usize,
 }
 
 impl Frame {
     fn new(img: RgbaImage) -> Self {
-        let row = img.width() as usize * 4;
-        let raw = img.as_raw();
-        let mut hashes = Vec::with_capacity(img.height() as usize);
-        let mut uniform = Vec::with_capacity(img.height() as usize);
-        for r in raw.chunks_exact(row) {
-            hashes.push(r.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3)));
-            uniform.push(r.as_chunks::<4>().0.iter().all(|p| p[..] == r[..4]));
+        let width = img.width() as usize;
+        let cell_width = width.div_ceil(MAX_CELLS).max(MIN_CELL_WIDTH);
+        let cells_per_row = width.div_ceil(cell_width);
+        let mut cells = Vec::with_capacity(img.height() as usize * cells_per_row);
+        let mut above = [0; MAX_CELLS];
+        for row in img.as_raw().chunks_exact(width * 4) {
+            for (cell, above) in row.chunks(cell_width * 4).zip(&mut above) {
+                let hash =
+                    cell.as_chunks::<4>().0.iter().fold(0u64, |h, &p| (h.rotate_left(5) ^ u32::from_ne_bytes(p) as u64).wrapping_mul(0x517c_c1b7_2722_0a95));
+                let hash = hash & !PLAIN;
+                cells.push(if hash == *above { hash | PLAIN } else { hash });
+                *above = hash;
+            }
         }
-        Self { img, hashes, uniform }
+        Self { img, cells, cells_per_row }
+    }
+
+    fn rows(&self) -> std::slice::ChunksExact<'_, u64> {
+        self.cells.chunks_exact(self.cells_per_row)
     }
 }
 
@@ -80,15 +99,25 @@ impl Stitcher {
         if frame.img.dimensions() != (self.width, self.height) {
             return Push::NoMatch;
         }
-        if frame.hashes == prev.hashes {
+        if frame.cells == prev.cells {
             return Push::Unchanged;
         }
         let h = self.height as usize;
         let row = self.width as usize * 4;
-        let same = |i: usize| prev.hashes[i] == frame.hashes[i];
-        let header = (0..h / 3).take_while(|&i| same(i)).count();
-        let footer = self.footer.unwrap_or_else(|| (0..h / 3).take_while(|&i| same(h - 1 - i)).count());
-        let Some(dy) = find_offset(prev, &frame, header, footer) else { return Push::NoMatch };
+        let (columns, still) = compare_in_place(prev, &frame);
+        // The outermost column can hold the edge of a scroll bar next to content.
+        let inner = if columns.len() > 2 { columns.start + 1..columns.end - 1 } else { columns.clone() };
+        let find = |columns: Range<usize>| {
+            let same = |(p, f): &(&[u64], &[u64])| p[columns.clone()] == f[columns.clone()];
+            let footer = self.footer.unwrap_or_else(|| prev.rows().zip(frame.rows()).rev().take(h / 3).take_while(same).count());
+            find_offset(prev, &frame, &columns, h - footer).map(|(dy, clear)| (dy, clear, footer))
+        };
+        // A column less can leave rows that all look the same, so then only a clear answer counts.
+        let Some((dy, _, footer)) = find(columns).or_else(|| find(inner.clone()).filter(|&(_, clear, _)| clear)) else {
+            // Only something small changed, like a blinking caret, or the content went the other way.
+            let nothing_new = still || find_offset(&frame, prev, &inner, h - self.footer.unwrap_or(0)).is_some_and(|(_, clear)| clear);
+            return if nothing_new { Push::Unchanged } else { Push::NoMatch };
+        };
         if self.footer.is_none() {
             // First match: the first frame was appended whole, but its footer belongs at the very end.
             self.footer = Some(footer);
@@ -127,33 +156,77 @@ impl Stitcher {
     }
 }
 
-/// Scroll distance `dy` such that `prev` row `k + dy` equals `cur` row `k` across the
-/// non-sticky band, ignoring featureless (single-colour) rows.
-fn find_offset(prev: &Frame, cur: &Frame, header: usize, footer: usize) -> Option<usize> {
-    let h = prev.hashes.len();
-    let band_end = h - footer;
+/// The columns of cells to match by, and whether nearly everything stayed where it was.
+/// Columns at the sides where less than half as much changed as in the busiest one are left out:
+/// a scroll bar changes only at the ends of its handle.
+fn compare_in_place(prev: &Frame, cur: &Frame) -> (Range<usize>, bool) {
+    let mut changed = [0usize; MAX_CELLS];
+    let (mut rows, mut changed_rows) = (0usize, 0usize);
+    for (p, c) in prev.rows().zip(cur.rows()) {
+        let (mut any, mut any_changed) = (false, false);
+        for ((p, c), changed) in p.iter().zip(c).zip(&mut changed) {
+            if p & c & PLAIN == 0 {
+                any = true;
+                any_changed |= p != c;
+                *changed += usize::from(p != c);
+            }
+        }
+        rows += usize::from(any);
+        changed_rows += usize::from(any_changed);
+    }
+    let still = changed_rows as f32 <= (1.0 - MIN_SCORE) * rows as f32;
+    let changed = &changed[..cur.cells_per_row];
+    let most = changed.iter().max().copied().unwrap_or(0);
+    let busy = |n: &usize| n * 2 >= most;
+    (changed.iter().position(busy).unwrap_or(0)..changed.iter().rposition(busy).map_or(0, |i| i + 1), still)
+}
+
+/// Scroll distance `dy` such that `prev` row `k + dy` equals `cur` row `k` above `band_end`, where a sticky footer starts.
+/// Of all distances with enough matching rows it is the one with the most evidence, so a few rows that
+/// happen to look alike do not beat a long overlap. The flag says that no other distance comes close.
+fn find_offset(prev: &Frame, cur: &Frame, columns: &Range<usize>, band_end: usize) -> Option<(usize, bool)> {
     let mut best: Option<(usize, f32)> = None;
-    for dy in 1..band_end.saturating_sub(header + MIN_COMPARED_ROWS) {
+    let mut second = 0.0;
+    for dy in 1..band_end.saturating_sub(MIN_COMPARED_ROWS) {
+        let rows = band_end - dy;
         let mut compared = 0usize;
         let mut matched = 0usize;
-        for k in header..band_end - dy {
-            if cur.uniform[k] && prev.uniform[k + dy] {
-                continue;
-            }
+        for ((c, below), p) in cur.rows().zip(prev.rows().skip(dy)).zip(prev.rows()).take(rows) {
+            let Some(same) = same_row(&c[columns.clone()], &below[columns.clone()], &p[columns.clone()]) else { continue };
             compared += 1;
-            if prev.hashes[k + dy] == cur.hashes[k] {
-                matched += 1;
+            matched += usize::from(same);
+            if (compared - matched) as f32 > (1.0 - MIN_SCORE) * rows as f32 {
+                break;
             }
         }
-        if compared < MIN_COMPARED_ROWS {
+        let evidence = matched as f32 - MIN_SCORE * compared as f32;
+        if compared < MIN_COMPARED_ROWS || evidence < 0.0 {
             continue;
         }
-        let score = matched as f32 / compared as f32;
-        if score >= MIN_SCORE && best.is_none_or(|(_, s)| score > s) {
-            best = Some((dy, score));
+        if best.is_none_or(|(_, e)| evidence > e) {
+            second = best.map_or(0.0, |(_, e)| e);
+            best = Some((dy, evidence));
+        } else {
+            second = evidence.max(second);
         }
     }
-    best.map(|(dy, _)| dy)
+    best.map(|(dy, evidence)| (dy, second * 2.0 <= evidence))
+}
+
+/// Whether row `cur` is the row `below` of the previous frame, or `None` when no cell can tell:
+/// cells that did not change `in_place` and those that look like the one above them are skipped.
+fn same_row(cur: &[u64], below: &[u64], in_place: &[u64]) -> Option<bool> {
+    let mut same = None;
+    for ((c, b), p) in cur.iter().zip(below).zip(in_place) {
+        if c == p || c & b & PLAIN != 0 {
+            continue;
+        }
+        if c | PLAIN != b | PLAIN {
+            return Some(false);
+        }
+        same = Some(true);
+    }
+    same
 }
 
 #[cfg(test)]
@@ -208,6 +281,94 @@ mod tests {
         assert_eq!(view(&out, 0, 10), header);
         assert_eq!(view(&out, 10, 255), view(&p, 10, 255));
         assert_eq!(view(&out, out.height() - 15, 15), footer);
+    }
+
+    /// A page with lines of text: white space between them, ragged at the right.
+    fn text_page(h: u32) -> RgbaImage {
+        let noise = page(330, h);
+        RgbaImage::from_fn(330, h, |x, y| {
+            let ink = y % 24 < 14 && (20..200 + y / 24 * 37 % 100).contains(&x) && noise.get_pixel(x, y)[0] < 90;
+            image::Rgba(if ink { [40, 40, 40, 255] } else { [255; 4] })
+        })
+    }
+
+    const BAR: u32 = 14;
+
+    /// What an area `h` high shows of `p` at `top`, with a scroll bar over the columns from `bar_x`.
+    fn view_with_bar(p: &RgbaImage, top: u32, h: u32, bar_x: u32) -> RgbaImage {
+        let mut f = view(p, top, h);
+        let len = h * h / p.height();
+        let start = top * (h - len) / (p.height() - h);
+        for (y, x) in (0..h).flat_map(|y| (bar_x..bar_x + BAR).map(move |x| (y, x))) {
+            let grey = if (start..start + len).contains(&y) { 130 } else { 240 };
+            f.put_pixel(x, y, image::Rgba([grey, grey, grey, 255]));
+        }
+        f
+    }
+
+    /// The columns without the scroll bar.
+    fn content(img: &RgbaImage) -> RgbaImage {
+        image::imageops::crop_imm(img, BAR, 0, img.width() - 2 * BAR, img.height()).to_image()
+    }
+
+    #[test]
+    fn scroll_bar_on_either_side_does_not_matter() {
+        for (total, step) in [(700, 90), (1200, 60), (1200, 120), (1200, 300), (4000, 130), (4000, 300)] {
+            let p = text_page(total);
+            for bar_x in [0, p.width() - BAR] {
+                let mut s = Stitcher::new(10_000);
+                for top in (0..total - 400).step_by(step).chain([total - 400]) {
+                    let pushed = s.push(view_with_bar(&p, top, 400, bar_x));
+                    assert!(matches!(pushed, Push::Appended(_)), "{total} px page, steps of {step}, bar at {bar_x}, at {top}: {pushed:?}");
+                }
+                assert!(content(&s.finish().unwrap()) == content(&p), "{total} px page, steps of {step}, bar at {bar_x}");
+            }
+        }
+    }
+
+    #[test]
+    fn sticky_header_and_footer_next_to_a_scroll_bar() {
+        let p = text_page(1500);
+        let bar_x = p.width() - BAR;
+        let (header, footer) = (page(bar_x, 30), view(&page(bar_x, 60), 35, 25));
+        let mut s = Stitcher::new(10_000);
+        for top in (0..=1100).step_by(110) {
+            let mut f = view_with_bar(&p, top, 400, bar_x);
+            image::imageops::replace(&mut f, &header, 0, 0);
+            image::imageops::replace(&mut f, &footer, 0, 375);
+            assert!(matches!(s.push(f), Push::Appended(_)), "at {top}");
+        }
+        let mut whole = p;
+        image::imageops::replace(&mut whole, &header, 0, 0);
+        image::imageops::replace(&mut whole, &footer, 0, 1475);
+        assert!(content(&s.finish().unwrap()) == content(&whole));
+    }
+
+    #[test]
+    fn finds_the_track_again() {
+        let p = text_page(3000);
+        let frame = |top| view_with_bar(&p, top, 400, p.width() - BAR);
+        let mut s = Stitcher::new(10_000);
+        s.push(frame(0));
+        assert_eq!(s.push(frame(150)), Push::Appended(150));
+        for top in [700, 1100, 640] {
+            assert_eq!(s.push(frame(top)), Push::NoMatch, "nothing in common at {top}");
+        }
+        assert_eq!(s.push(frame(60)), Push::Unchanged, "back on known content");
+        assert_eq!(s.push(frame(330)), Push::Appended(180));
+        assert!(content(&s.finish().unwrap()) == content(&view(&p, 0, 730)));
+    }
+
+    #[test]
+    fn a_blinking_caret_is_not_a_lost_track() {
+        let p = text_page(400);
+        let mut s = Stitcher::new(10_000);
+        s.push(p.clone());
+        let mut caret = p;
+        for y in 100..118 {
+            caret.put_pixel(150, y, image::Rgba([0, 0, 0, 255]));
+        }
+        assert_eq!(s.push(caret), Push::Unchanged);
     }
 
     #[test]
