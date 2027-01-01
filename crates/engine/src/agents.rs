@@ -81,6 +81,8 @@ pub enum Problem {
     NotSaved(Agent),
     #[error("{agent} no longer has ShotCraft on its list, because the old entry could not be put back. Choose Connect to try again. {why}")]
     NotRestored { agent: Agent, why: String },
+    #[error("This version of {0} could lose the old entry, which has settings of its own. Update {0}, then try again.")]
+    TooOld(Agent),
     #[error("{0} did not open. Open it yourself, then try again.")]
     NotOpened(Agent),
     #[error("{} cannot be read: {reason}. Correct the file, then try again.", path.display())]
@@ -249,6 +251,12 @@ impl Agents {
     fn replace_in_claude_code(&self, entry: &Value) -> Result<Connection> {
         let agent = Agent::ClaudeCode;
         let old = read_list(&self.claude_list())?["mcpServers"][NAME].clone();
+        let secret = may_have_secrets(&old);
+        // Other users can see a command line, so an entry with secrets has to come back through a pipe. Claude Code
+        // before 2.1.327 does not read one.
+        if secret && !checked(agent, self.run(agent, ["mcp", "add-json", "--help"], LOOK_LIMIT)?)?.out.contains("stdin") {
+            return Err(Problem::TooOld(agent).into());
+        }
         let Err(why) = self.remove(agent).and_then(|_| self.add(agent, entry)) else { return Ok(Connection::ThisCopy) };
         match self.connection(agent) {
             // The command ran out of time, but not before it had saved the change.
@@ -259,10 +267,9 @@ impl Agents {
         let restored = || matches!(self.connection(agent), Ok(Connection::Other(_)));
         let restore = ["mcp", "add-json", "--scope", "user", NAME];
         let old_text = old.to_string();
-        // What counts is the list, not what the command says. Other users can see a command line, so the entry goes
-        // there only if it has no secrets. Claude Code before 2.1.327 reads it from nowhere else.
+        // What counts is the list, not what the command says.
         let _ = self.run_with(agent, restore.into_iter().chain(["-"]), &old_text, self.limit);
-        if !restored() && !may_have_secrets(&old) {
+        if !restored() && !secret {
             let _ = self.run(agent, restore.into_iter().chain([old_text.as_str()]), self.limit);
         }
         if restored() { Err(why) } else { Err(Problem::NotRestored { agent, why: why.to_string() }.into()) }
@@ -321,8 +328,8 @@ impl Agents {
         }
     }
 
-    /// The copy that runs in the user's terminal comes first, also if the desktop has given this app another one: it is
-    /// the one the user works with.
+    /// If there are two copies, the user works with the one that the terminal finds, so the shell's folders come first on
+    /// purpose, before those the desktop has given this app. `run_with` starts the copy that this returns.
     fn program_of(&self, agent: Agent) -> Option<PathBuf> {
         let name = if agent == Agent::ClaudeCode { "claude" } else { "codex" };
         find_program(self.shell_folders(), name).or_else(|| find_program(&self.folders, name))
@@ -497,7 +504,8 @@ fn finish(command: &mut Command, input: &str, dir: &Path, limit: Duration) -> st
         if let Some(mut stdin) = child.stdin.take() {
             let input = input.to_owned();
             // On a thread, because a command that does not read would block this one.
-            std::thread::spawn(move || stdin.write_all(input.as_bytes()));
+            // If it cannot start, the command finds nothing to read and fails.
+            let _ = std::thread::Builder::new().spawn(move || stdin.write_all(input.as_bytes()));
         }
         let Some(status) = wait(&mut child, limit)? else {
             end_all(&mut child);
@@ -516,13 +524,13 @@ fn finish(command: &mut Command, input: &str, dir: &Path, limit: Duration) -> st
 /// How the program ended, or `None` if it still runs after `limit`.
 fn wait(child: &mut Child, limit: Duration) -> std::io::Result<Option<ExitStatus>> {
     let end = Instant::now() + limit;
-    loop {
-        let status = child.try_wait()?;
-        if status.is_some() || Instant::now() >= end {
-            return Ok(status);
+    while end.checked_duration_since(Instant::now()).is_some() {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+    child.try_wait()
 }
 
 /// On Unix, in a process group of its own, so that `end_all` can end it with everything it has started. On Windows,
@@ -557,16 +565,12 @@ fn end_all(child: &mut Child) {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Mutex, MutexGuard, PoisonError};
-
     use super::*;
 
     /// A computer in a folder of its own, with stand-ins for the agents. Its paths have spaces.
     struct Computer {
         dir: PathBuf,
         agents: Agents,
-        /// Linux does not start a program while another thread, which is just starting one, still has it open.
-        _alone: MutexGuard<'static, ()>,
     }
 
     impl Drop for Computer {
@@ -585,13 +589,17 @@ mod tests {
 
     const FAIL: [&str; 2] = ["echo 'the disk  is full' >&2; exit 3", "echo the disk  is full>&2& exit /b 3"];
     const HANG: [&str; 2] = ["sh -c 'echo $$ > \"$here/pid\"; exec sleep 60'; true", "ping -n 60 127.0.0.1 >nul"];
+    /// Knows how to read an entry, but fails to.
+    const FAIL_TO_RESTORE: [&str; 2] = ["[ \"$3\" = --help ] && echo stdin || exit 3", "if \"%third%\"==\"--help\" (echo stdin) else (exit /b 3)"];
     const NOTHING: [&str; 2] = ["true", "rem"];
 
     const CLAUDE: StandIn = StandIn {
         // The entry is the last argument, or comes through the pipe.
         add_json: [
-            "[ \"$6\" = - ] && old=$(cat) || old=$6; printf '{\"mcpServers\": {\"shotcraft\": %s}}' \"$old\" > \"$CLAUDE_CONFIG_DIR/.claude.json\"",
-            "(echo {\"mcpServers\": {\"shotcraft\": & findstr \"^\" & echo }})>\"%CLAUDE_CONFIG_DIR%\\.claude.json\"",
+            "[ \"$3\" = --help ] && { echo 'or - to read it from stdin'; exit; }
+            [ \"$6\" = - ] && old=$(cat) || old=$6; printf '{\"mcpServers\": {\"shotcraft\": %s}}' \"$old\" > \"$CLAUDE_CONFIG_DIR/.claude.json\"",
+            "if \"%third%\"==\"--help\" (echo or - to read it from stdin& exit /b)
+            (echo {\"mcpServers\": {\"shotcraft\": & findstr \"^\" & echo }})>\"%CLAUDE_CONFIG_DIR%\\.claude.json\"",
         ],
         add: ["cp \"$here/new\" \"$CLAUDE_CONFIG_DIR/.claude.json\"", "copy /y \"%here%new\" \"%CLAUDE_CONFIG_DIR%\\.claude.json\" >nul"],
         remove: ["echo '{}' > \"$CLAUDE_CONFIG_DIR/.claude.json\"", "echo {}>\"%CLAUDE_CONFIG_DIR%\\.claude.json\""],
@@ -610,8 +618,6 @@ mod tests {
 
     impl Computer {
         fn new(test: &str) -> Self {
-            static ALONE: Mutex<()> = Mutex::new(());
-            let alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
             let dir = std::env::temp_dir().join(format!("shotcraft agents {test} {}", std::process::id()));
             for folder in ["bin", "claude", "codex", "home"] {
                 std::fs::create_dir_all(dir.join(folder)).unwrap();
@@ -631,7 +637,7 @@ mod tests {
                 limit: Duration::from_secs(20),
                 scratch: true,
             };
-            Self { dir, agents, _alone: alone }
+            Self { dir, agents }
         }
 
         fn install(&self, folder: &str, name: &str, StandIn { add, add_json, remove, get }: StandIn) {
@@ -641,15 +647,17 @@ mod tests {
                 let labels =
                     format!(":add\n{}\nexit /b\n:add-json\n{}\nexit /b\n:remove\n{}\nexit /b\n:get\n{}\nexit /b\n", add[1], add_json[1], remove[1], get[1]);
                 let script = format!(
-                    "@echo off\nset \"here=%~dp0\"\nset \"what=%~2\"\n:next\nif \"%~1\"==\"\" goto done\n>>\"%here%args\" echo(%~1\nshift\ngoto next\n:done\n>>\"%here%args\" echo(\ngoto %what%\n{labels}"
+                    "@echo off\nset \"here=%~dp0\"\nset \"what=%~2\"\nset \"third=%~3\"\n:next\nif \"%~1\"==\"\" goto done\n>>\"%here%args\" echo(%~1\nshift\ngoto next\n:done\n>>\"%here%args\" echo(\ngoto %what%\n{labels}"
                 );
                 return std::fs::write(folder.join(format!("{name}.cmd")), script.replace('\n', "\r\n")).unwrap();
             }
             let case = format!("add) {} ;;\nadd-json) {} ;;\nremove) {} ;;\nget) {} ;;", add[0], add_json[0], remove[0], get[0]);
             let script = format!(
-                "#!/bin/sh\nexport here=\"${{0%/*}}\"\nfor arg; do echo \"$arg\"; done >> \"$here/args\"\necho >> \"$here/args\"\ncase \"$2\" in\n{case}\nesac\n"
+                "#!/bin/sh\n[ $# = 0 ] && exit\nexport here=\"${{0%/*}}\"\nfor arg; do echo \"$arg\"; done >> \"$here/args\"\necho >> \"$here/args\"\ncase \"$2\" in\n{case}\nesac\n"
             );
             executable(&folder.join(name), &script);
+            // macOS checks a new program the first time it runs, which can take as long as the limit of a test.
+            assert!(Command::new(folder.join(name)).status().unwrap().success());
         }
 
         /// The commands since the last time, each with its arguments.
@@ -681,8 +689,12 @@ mod tests {
     #[cfg(unix)]
     fn executable(path: &Path, script: &str) {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::write(path, script).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Linux does not start a program that is open for writing, and one that another test is just starting would
+        // inherit it from here. So another process writes it.
+        let text = path.with_extension("txt");
+        std::fs::write(&text, script).unwrap();
+        std::fs::set_permissions(&text, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(Command::new("cp").arg("-p").args([&text, path]).status().unwrap().success());
     }
 
     #[cfg(not(unix))]
@@ -827,7 +839,7 @@ mod tests {
 
         executable(&shell, "#!/bin/sh\nsleep 60\n");
         computer.agents.shell_folders = OnceLock::new();
-        computer.agents.limit = Duration::from_secs(1);
+        computer.agents.limit = Duration::from_millis(300);
         assert_eq!(computer.agents.program_of(Agent::Codex), None);
         assert!(start.elapsed() < Duration::from_secs(20), "{:?}", start.elapsed());
     }
@@ -847,26 +859,33 @@ mod tests {
         computer.install("bin", "claude", StandIn { remove: FAIL, ..CLAUDE });
         assert!(matches!(problem(computer.agents.connect(Agent::ClaudeCode)), Problem::Refused { .. }));
         assert_eq!(list(&computer), old);
-        assert_eq!(computer.commands().len(), 1, "it never went");
+        assert_eq!(computer.commands().iter().map(|command| command[1].clone()).collect::<Vec<_>>(), ["add-json", "remove"], "asked, but it never went");
 
-        computer.install("bin", "claude", StandIn { add: FAIL, add_json: FAIL, ..CLAUDE });
+        computer.install("bin", "claude", StandIn { add: FAIL, add_json: FAIL_TO_RESTORE, ..CLAUDE });
         let lost = problem(computer.agents.connect(Agent::ClaudeCode));
         assert!(matches!(&lost, Problem::NotRestored { why, .. } if why.contains("the disk is full")), "{lost:?}");
         assert_eq!(computer.agents.connection(Agent::ClaudeCode).unwrap(), Connection::None);
         assert!(computer.commands().iter().flatten().all(|arg| !arg.contains("KEY")), "others can see a command line");
 
         computer.claude_has(&old);
-        computer.agents.limit = Duration::from_secs(3);
+        computer.agents.limit = Duration::from_secs(2);
         computer.install("bin", "claude", StandIn { add: HANG, ..CLAUDE });
         assert!(matches!(problem(computer.agents.connect(Agent::ClaudeCode)), Problem::Timeout { .. }));
         assert_eq!(list(&computer), old);
+    }
+
+    #[test]
+    fn a_change_that_is_saved_too_late_still_counts() {
+        let mut computer = Computer::new("late");
+        computer.claude_has(&json!({"command": "/old/shotcraft", "args": ["mcp"]}));
+        computer.agents.limit = Duration::from_secs(2);
         computer.next(json!({"mcpServers": {"shotcraft": computer.ours()}}));
         let saves_and_hangs = [
             "cp \"$here/new\" \"$CLAUDE_CONFIG_DIR/.claude.json\"; sleep 60",
             "copy /y \"%here%new\" \"%CLAUDE_CONFIG_DIR%\\.claude.json\" >nul& ping -n 60 127.0.0.1 >nul",
         ];
         computer.install("bin", "claude", StandIn { add: saves_and_hangs, ..CLAUDE });
-        assert_eq!(computer.agents.connect(Agent::ClaudeCode).unwrap(), Connection::ThisCopy, "out of time, but saved");
+        assert_eq!(computer.agents.connect(Agent::ClaudeCode).unwrap(), Connection::ThisCopy);
     }
 
     #[cfg(unix)]
@@ -875,10 +894,16 @@ mod tests {
         let computer = Computer::new("old claude");
         let old = json!({"type": "stdio", "command": "/old/shotcraft", "args": ["mcp"], "env": {}});
         computer.claude_has(&old);
-        let add_json = ["[ \"$6\" != - ] && printf '{\"mcpServers\": {\"shotcraft\": %s}}' \"$6\" > \"$CLAUDE_CONFIG_DIR/.claude.json\"", ""];
+        let add_json =
+            ["[ \"$3\" = --help ] && exit; [ \"$6\" != - ] && printf '{\"mcpServers\": {\"shotcraft\": %s}}' \"$6\" > \"$CLAUDE_CONFIG_DIR/.claude.json\"", ""];
         computer.install("bin", "claude", StandIn { add: FAIL, add_json, ..CLAUDE });
         assert!(matches!(problem(computer.agents.connect(Agent::ClaudeCode)), Problem::Refused { .. }));
         assert_eq!(read_list(&computer.agents.claude_list()).unwrap()["mcpServers"]["shotcraft"], old);
+        computer.commands();
+        let with_key = json!({"command": "/old/shotcraft", "args": ["mcp"], "env": {"KEY": "b"}});
+        computer.claude_has(&with_key);
+        assert!(matches!(problem(computer.agents.connect(Agent::ClaudeCode)), Problem::TooOld(Agent::ClaudeCode)));
+        assert_eq!(computer.commands(), [["mcp", "add-json", "--help"]], "the entry stays");
         assert!(may_have_secrets(&json!({"command": "/x", "headersHelper": "y"})) && may_have_secrets(&json!("x")));
     }
 
@@ -937,22 +962,22 @@ mod tests {
     #[test]
     fn another_window_waits_for_a_change() {
         let mut computer = Computer::new("waits");
-        computer.agents.limit = Duration::from_millis(500);
+        computer.agents.limit = Duration::from_millis(150);
         let start = Instant::now();
         computer.agents.find();
-        assert!(start.elapsed() < Duration::from_millis(1500), "{:?}", start.elapsed());
+        assert!(start.elapsed() < Duration::from_millis(450), "{:?}", start.elapsed());
         computer.install("bin", "claude", CLAUDE);
         let change = computer.agents.alone(Agent::ClaudeCode);
         assert!(change.is_some());
         computer.agents.alone(Agent::Codex).unwrap(); // has a list of its own
         let start = Instant::now();
         computer.agents.find();
-        assert!((1500..10_000).contains(&start.elapsed().as_millis()), "no longer than a change can take: {:?}", start.elapsed());
+        assert!((450..10_000).contains(&start.elapsed().as_millis()), "no longer than a change can take: {:?}", start.elapsed());
         assert!(computer.agents.alone(Agent::ClaudeCode).is_none());
         drop(change);
         let start = Instant::now();
         computer.agents.find();
-        assert!(start.elapsed() < Duration::from_millis(1500), "{:?}", start.elapsed());
+        assert!(start.elapsed() < Duration::from_millis(450), "{:?}", start.elapsed());
     }
 
     /// Stands in for the program that opens links.
@@ -978,8 +1003,8 @@ mod tests {
 
         opener(&computer, "exit 1");
         assert!(matches!(problem(computer.agents.connect(Agent::Cursor)), Problem::NotOpened(Agent::Cursor)));
-        computer.agents.limit = Duration::from_secs(1);
-        opener(&computer, "sleep 3; for link; do :; done; echo \"$link\" > \"$here/part\"; mv \"$here/part\" \"$here/link\"");
+        computer.agents.limit = Duration::from_millis(300);
+        opener(&computer, "sleep 1; for link; do :; done; echo \"$link\" > \"$here/part\"; mv \"$here/part\" \"$here/link\"");
         assert_eq!(computer.agents.connect(Agent::Cursor).unwrap(), Connection::None, "Cursor still asks the user");
         let (link, end) = (computer.dir.join("bin").join("link"), Instant::now() + Duration::from_secs(8));
         while !link.exists() {

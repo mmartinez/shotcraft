@@ -147,7 +147,7 @@ where
 pub(crate) fn open_with(cmd: &mut Command, dir: &Path, limit: Duration, failed: &str) -> Result<()> {
     let mut mode = Watched::start(cmd, Stdio::null(), dir)?;
     let end = Instant::now() + limit;
-    while Instant::now() < end {
+    while end.checked_duration_since(Instant::now()).is_some() {
         if let Some(status) = mode.child.try_wait()? {
             if !status.success() {
                 return Err(mode.failure(failed));
