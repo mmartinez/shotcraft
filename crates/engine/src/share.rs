@@ -691,8 +691,8 @@ mod tests {
         settings.upload.url = url;
         settings.upload.headers = vec!["X-Api-Key: secret".into()];
         let err = upload(&RgbaImage::new(2, 2), &settings).unwrap_err();
-        handle.join().unwrap();
         assert!(err.to_string().contains("redirected"), "{err}");
+        handle.join().unwrap();
         assert!(elsewhere.accept().is_err(), "the redirect target was contacted");
     }
 
