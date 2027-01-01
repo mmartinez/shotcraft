@@ -68,6 +68,8 @@ struct Docked {
     /// From the window of System Settings to the card.
     offset: Vec2,
     level: Option<WindowLevel>,
+    /// The card has had the keyboard.
+    focused: bool,
     behind_since: Option<Instant>,
     lost_since: Option<Instant>,
 }
@@ -197,13 +199,17 @@ impl PermissionCard {
                     && let Some(before) = own.become_card()
                 {
                     let offset = card.min - window.rect.min;
-                    self.step =
-                        Step::Docked(Docked { window: own, before, arrival: flight, flight, offset, level: None, behind_since: None, lost_since: None });
-                    // So that Return and screen readers reach the card. Without an icon in the Dock, Cmd+Tab does not.
-                    // Whoever has gone on to another app meanwhile keeps the keyboard there.
-                    if seen.in_front {
-                        ctx.send_viewport_cmd(ViewportCommand::Focus);
-                    }
+                    self.step = Step::Docked(Docked {
+                        window: own,
+                        before,
+                        arrival: flight,
+                        flight,
+                        offset,
+                        level: None,
+                        focused: false,
+                        behind_since: None,
+                        lost_since: None,
+                    });
                     ctx.request_repaint();
                 } else if self.opened.elapsed() >= PATIENCE {
                     self.put_into_list(); // The written steps say to turn it on there.
@@ -281,7 +287,7 @@ impl PermissionCard {
         self.closed |= ctx.input(|i| i.key_pressed(Key::Escape));
         // On its way back the card only looks like one.
         let over = self.closed || matches!(self.step, Step::Leaving(..));
-        let then = if self.locked { "Click the padlock there first." } else { "macOS then asks for your password." };
+        let then = if self.locked { "Is the list locked? Click the padlock first." } else { "macOS then asks for your password." };
         if self.drag.as_ref().is_some_and(|drag| drag.try_recv() != Err(std::sync::mpsc::TryRecvError::Empty)) {
             self.drag = None;
             // macOS kept the release of the mouse button for itself.
@@ -377,6 +383,11 @@ impl Docked {
     fn stay_with(&mut self, in_front: bool, ctx: &egui::Context) {
         let level = if in_front {
             self.behind_since = None;
+            // Once, so that Return and screen readers reach the card. Without an icon in the Dock, Cmd+Tab does not. While
+            // the user is in another app, the keyboard stays there.
+            if !std::mem::replace(&mut self.focused, true) {
+                ctx.send_viewport_cmd(ViewportCommand::Focus);
+            }
             WindowLevel::AlwaysOnTop
         } else if lasts(&mut self.behind_since, true, ctx) {
             WindowLevel::AlwaysOnBottom
