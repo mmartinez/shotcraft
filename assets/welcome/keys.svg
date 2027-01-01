@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 104 104">
+  <!-- A keyboard in the colours of the app icon. -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3aa0ff"/>
+      <stop offset="1" stop-color="#3d3bdb"/>
+    </linearGradient>
+    <radialGradient id="sheen" cx="0.3" cy="0.12" r="0.75">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="104" height="104" rx="22.750" fill="url(#tile)"/>
+  <rect width="104" height="104" rx="22.750" fill="url(#sheen)"/>
+  <rect x="21" y="31" width="62" height="42" rx="6" fill="#fff"/>
+  <path d="M33 43H71M33 52H71M33 61H35M45 61H59M69 61H71" fill="none" stroke="#4170ee" stroke-width="4" stroke-linecap="round"/>
+</svg>

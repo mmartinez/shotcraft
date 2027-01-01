@@ -1,6 +1,6 @@
 //! A window without a screen, for tests. A test finds things by their text and clicks there.
 
-use egui::{Event, Modifiers, PointerButton, Pos2, Vec2};
+use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, TouchPhase, Vec2};
 use shotcraft_engine::config::run_dir;
 
 use crate::theme;
@@ -31,6 +31,7 @@ impl<A: eframe::App> Window<A> {
         std::fs::create_dir_all(run_dir()).unwrap();
         let ctx = egui::Context::default();
         theme::setup(&ctx);
+        ctx.all_styles_mut(|style| style.animation_time = 0.0); // A page that fades in shows nothing in its first frame.
         ctx.enable_accesskit();
         Some(Self { app: app(), ctx, size })
     }
@@ -70,6 +71,16 @@ impl<A: eframe::App> Window<A> {
         let mouse = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
         self.frame(&[mouse(true)]);
         mouse(false)
+    }
+
+    /// Scrolls with the mouse in the middle of the window, until it has come to rest.
+    pub fn scroll_down(&mut self, points: f32) {
+        let (unit, phase, source) = (MouseWheelUnit::Point, TouchPhase::Move, MouseWheelSource::Unknown);
+        let wheel = Event::MouseWheel { unit, delta: egui::vec2(0.0, -points), phase, source, modifiers: Modifiers::NONE };
+        self.frame(&[Event::PointerMoved((self.size / 2.0).to_pos2()), wheel]);
+        for _ in 0..60 {
+            self.frame(&[]);
+        }
     }
 
     pub fn click(&mut self, text: &str) {

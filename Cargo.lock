@@ -4782,6 +4782,7 @@ dependencies = [
  "raw-window-handle",
  "rfd",
  "shotcraft-engine",
+ "windows-registry",
  "winit",
  "x11rb 0.14.0",
 ]

@@ -63,8 +63,8 @@ windows-registry = "0.6"
 wl-clipboard-rs = "0.9"
 x11rb = "0.14"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSResponder", "NSWindow"] }
-objc2-foundation = { version = "0.3", features = ["NSArray", "NSDictionary", "NSString", "NSUserDefaults", "NSValue"] }
+objc2-app-kit = { version = "0.3", features = ["NSAccessibility", "NSApplication", "NSResponder", "NSWindow", "NSWorkspace"] }
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSDate", "NSDictionary", "NSPathUtilities", "NSRunLoop", "NSString", "NSUserDefaults", "NSValue"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEvent", "CGEventTypes", "CGWindow"] }
 
 [workspace.lints.rust]
