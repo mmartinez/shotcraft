@@ -10,6 +10,7 @@ pub mod history_view;
 pub mod mac_keys;
 pub mod notify;
 pub mod overlay;
+mod permission_card;
 pub mod pin;
 pub mod platform;
 pub mod quick;

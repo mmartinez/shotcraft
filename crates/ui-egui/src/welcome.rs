@@ -25,6 +25,7 @@ use shotcraft_engine::{capture, history, share};
 
 use crate::agents_view::{AgentList, State as AgentState, Together};
 use crate::mac_keys::{self, Blocked, MacUse};
+use crate::permission_card::PermissionCard;
 use crate::settings_view::{self, StartAtLogin, boxed, group, key_label, medium, on_wayland, wayland_banner};
 use crate::{platform, theme};
 
@@ -65,6 +66,8 @@ struct Welcome {
     continued: bool,
     /// The user has gone to the privacy settings from here.
     been_there: bool,
+    /// The list may still have the entry from before an update. It looks turned on but no longer counts.
+    outdated: bool,
     /// The user does not want to turn off keys that macOS took back right now.
     not_now: bool,
     /// Where the Mac's own tool saves screenshots, on the first start.
@@ -77,6 +80,8 @@ struct Welcome {
     pictures: HashMap<&'static str, TextureHandle>,
     /// The page that shows, and since when.
     shown: Option<(Discriminant<Page>, f64)>,
+    /// What the window is while the list of the permission is open.
+    card: Option<PermissionCard>,
 }
 
 /// Names the process that shows the window. A newer window writes itself in and `close` removes the file; a
@@ -188,6 +193,7 @@ fn show(first: bool, again: bool, folder: Option<PathBuf>, shot: Option<ColorIma
             allowed: app_allowed,
             first,
             welcomed: State::load().welcomed,
+            outdated: State::load().welcomed,
             continued: false,
             been_there: false,
             not_now: again,
@@ -198,6 +204,7 @@ fn show(first: bool, again: bool, folder: Option<PathBuf>, shot: Option<ColorIma
             shot,
             pictures: HashMap::new(),
             shown: None,
+            card: None,
         }
     })?;
     if replaced.load(Ordering::Relaxed) {
@@ -243,7 +250,7 @@ fn watch(ctx: egui::Context, allowed: &Arc<AtomicBool>, replaced: Arc<AtomicBool
         while is_current() {
             let Some(allowed) = allowed.upgrade() else { return };
             if cfg!(target_os = "macos") {
-                let access = share::screen_access();
+                let access = share::screen_access() == Some(true);
                 if !access && !std::mem::replace(&mut asked, true) {
                     let _ = std::fs::write(unfinished(), "");
                 }
@@ -573,10 +580,13 @@ impl Welcome {
             (_, true) => "macOS forgets this permission when ShotCraft is updated.",
             _ => "macOS asks for this once, before the first screenshot.",
         };
-        let what = if allowed || !self.been_there {
-            "Lets ShotCraft take pictures of windows and areas."
-        } else {
-            "Turn on ShotCraft in the list. macOS then restarts it. Is it on already? Select it, click the minus button, then click Allow again."
+        let what = match (allowed || !self.been_there, &self.card) {
+            (true, _) => "Lets ShotCraft take pictures of windows and areas.",
+            (_, Some(_)) => "System Settings opens now. Put ShotCraft into the list there.",
+            _ if self.outdated => {
+                "Turn on ShotCraft in the list. macOS then restarts it. Is it on already? Select it, click the minus button, then click Allow again."
+            }
+            _ => "Click Allow and turn on ShotCraft in the list. macOS then restarts it.",
         };
         heading(ui, "Allow ShotCraft to take screenshots", text);
         let agents = if self.first { self.agents.borrow_mut().together(ui.ctx()) } else { None };
@@ -605,12 +615,7 @@ impl Welcome {
                 if allowed {
                     done(ui, "Allowed");
                 } else if pill(ui, "Allow", true).clicked() {
-                    self.been_there = true;
-                    // Puts ShotCraft into the list.
-                    capture::request_screen_access();
-                    if !platform::open_screen_recording_settings() {
-                        share::warn("Could not open the privacy settings", "Open them yourself and turn on Screen Recording for ShotCraft.");
-                    }
+                    self.allow(ui.ctx());
                 }
             });
         });
@@ -629,6 +634,29 @@ impl Welcome {
             AgentState::Failed if small_pill(ui, "Open Settings", false, height).clicked() => share::spawn(["open-settings", "--tab", "agents"]),
             AgentState::Connecting => drop(ui.label(RichText::new("Connecting…").color(ui.visuals().weak_text_color()))),
             _ => {}
+        }
+    }
+
+    /// Open the list of the permission, with the card next to it.
+    fn allow(&mut self, ctx: &egui::Context) {
+        if self.outdated {
+            match share::screen_access() {
+                // Turned on a moment ago. Removing the entry now would take the permission away again.
+                Some(true) => return self.allowed.store(true, Ordering::Relaxed),
+                Some(false) => self.outdated = !platform::forget_screen_recording(),
+                None => {}
+            }
+        }
+        self.been_there = true;
+        let opened = platform::open_screen_recording_settings();
+        // With the old entry in the list, or without the list, there is nothing to drag. The page says what to do.
+        self.card = if opened && !self.outdated { PermissionCard::open(ctx) } else { None };
+        if self.card.is_none() {
+            // Puts ShotCraft into the list.
+            capture::request_screen_access();
+        }
+        if !opened {
+            share::warn("Could not open the privacy settings", "Open them yourself and turn on Screen Recording for ShotCraft.");
         }
     }
 
@@ -820,11 +848,15 @@ fn hint(ui: &mut Ui, text: &str) {
 }
 
 impl eframe::App for Welcome {
-    fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = &root.ctx().clone();
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            ctx.send_viewport_cmd(ViewportCommand::Close);
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.card.as_mut().is_some_and(|card| card.follow(ctx, self.allowed.load(Ordering::Relaxed))) {
+            self.card = None;
+            self.shown = None; // The page comes in softly again.
         }
+    }
+
+    fn ui(&mut self, root: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = &root.ctx().clone();
         mac_keys::poll();
         let modified = Settings::modified();
         if modified != self.settings_modified {
@@ -832,6 +864,12 @@ impl eframe::App for Welcome {
             self.settings_modified = modified;
         }
         self.login.poll(ctx);
+        if self.card.as_mut().is_some_and(|card| card.show(root, frame)) {
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
         let page = self.page();
         let kind = std::mem::discriminant(&page);
         let now = ctx.input(|i| i.time);
@@ -897,6 +935,7 @@ mod tests {
             allowed: Arc::new(AtomicBool::new(true)),
             first: !State::load().welcomed,
             welcomed: State::load().welcomed,
+            outdated: State::load().welcomed,
             continued: true,
             been_there: false,
             not_now: false,
@@ -907,6 +946,7 @@ mod tests {
             shot: Arc::default(),
             pictures: HashMap::new(),
             shown: None,
+            card: None,
         }
     }
 
