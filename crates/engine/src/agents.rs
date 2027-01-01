@@ -513,14 +513,14 @@ fn put_in_toml(toml: &str, entry: &Value) -> Option<String> {
         if text.starts_with('[') {
             inside = text == table;
         }
-        match text.split_once('=').map(|(key, value)| (key.trim(), value.trim())).filter(|_| inside) {
-            Some(("command", _)) => {
+        match text.split_once('=').map(|(key, _)| key.trim()).filter(|_| inside) {
+            Some("command") => {
                 // TOML writes text and lists like JSON.
                 new += &format!("command = {}\nargs = {}\n", entry["command"], entry["args"]);
                 found = true;
             }
-            Some(("args", value)) if !value.ends_with(']') => return None,
-            Some(("args" | "enabled", _)) => {}
+            Some("args") if !line.contains(']') => return None,
+            Some("args" | "enabled") => {}
             _ => new += line,
         }
     }
@@ -729,7 +729,7 @@ mod tests {
 
         /// Another copy, turned off, with settings that `codex mcp get` does not show.
         fn codex_has_another(&self) -> String {
-            let text = "model = \"x\"\n\n[mcp_servers.shotcraft] # mine\ncommand = \"/old/shotcraft\"\nargs = [\"mcp\"] # starts it\nenabled = false\nenabled_tools = []\n
+            let text = "model = \"x\"\n\n[mcp_servers.shotcraft] # mine\ncommand = \"/old/shotcraft\"\nargs = [\"mcp#1\"] # starts it\nenabled = false\nenabled_tools = []\n
 [mcp_servers.shotcraft.tools.capture]\napproval_mode = \"approve\"\n\n[mcp_servers.other]\ncommand = \"/x\"\nenabled = false\n";
             std::fs::write(self.agents.codex_list(), text).unwrap();
             let old = json!({"enabled": false, "transport": {"command": "/old/shotcraft", "args": ["mcp"]}});
@@ -831,7 +831,7 @@ mod tests {
         assert_eq!(agents.connect(Agent::Codex).unwrap(), Connection::ThisCopy);
         assert!(computer.commands().iter().all(|command| command[1] == "get"), "its commands would drop the rest of the entry");
         let path = computer.ours()["command"].to_string();
-        let new = text.replace("\"/old/shotcraft\"", &path).replace(" # starts it", "").replacen("enabled = false\n", "", 1);
+        let new = text.replace("\"/old/shotcraft\"", &path).replace("[\"mcp#1\"] # starts it", "[\"mcp\"]").replacen("enabled = false\n", "", 1);
         assert_eq!(std::fs::read_to_string(agents.codex_list()).unwrap(), new);
     }
 
