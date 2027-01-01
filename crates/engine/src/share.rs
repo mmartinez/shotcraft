@@ -48,15 +48,22 @@ where
     launch(this_app().args(args));
 }
 
-/// Run another mode of this app and wait until it has ended.
-pub fn run<I, S>(args: I)
+/// Run another mode of this app and wait until it has ended. Returns the id its process had.
+pub fn run<I, S>(args: I) -> Option<u32>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<std::ffi::OsStr>,
 {
     let mut app = this_app();
-    if let Err(err) = app.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status() {
-        eprintln!("failed to run {}: {err}", app.get_program().to_string_lossy());
+    match app.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+        Ok(mut child) => {
+            let _ = child.wait();
+            Some(child.id())
+        }
+        Err(err) => {
+            eprintln!("failed to run {}: {err}", app.get_program().to_string_lossy());
+            None
+        }
     }
 }
 
@@ -525,11 +532,13 @@ mod tests {
         const FILE: &str = "shotcraft-run-";
         if let Some(file) = std::env::args().find(|arg| arg.contains(FILE)) {
             std::thread::sleep(Duration::from_millis(100));
-            return std::fs::write(file, "").unwrap();
+            return std::fs::write(file, std::process::id().to_string()).unwrap();
         }
         let file = std::env::temp_dir().join(format!("{FILE}{}", std::process::id()));
-        run([std::ffi::OsStr::new("--exact"), "share::tests::run_waits_until_the_mode_has_ended".as_ref(), file.as_os_str()]);
+        let process = run([std::ffi::OsStr::new("--exact"), "share::tests::run_waits_until_the_mode_has_ended".as_ref(), file.as_os_str()]);
+        let written = std::fs::read_to_string(&file).unwrap();
         std::fs::remove_file(file).unwrap();
+        assert_eq!(process.unwrap().to_string(), written);
     }
 
     #[test]
