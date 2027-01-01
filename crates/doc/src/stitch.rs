@@ -287,7 +287,7 @@ mod tests {
     fn text_page(h: u32) -> RgbaImage {
         let noise = page(330, h);
         RgbaImage::from_fn(330, h, |x, y| {
-            let ink = y % 24 < 14 && (20..200 + y / 24 * 37 % 100).contains(&x) && noise.get_pixel(x, y)[0] < 90;
+            let ink = y % 24 < 14 && (20..260 + y / 24 * 37 % 100).contains(&x) && noise.get_pixel(x, y)[0] < 90;
             image::Rgba(if ink { [40, 40, 40, 255] } else { [255; 4] })
         })
     }
@@ -357,6 +357,31 @@ mod tests {
         assert_eq!(s.push(frame(60)), Push::Unchanged, "back on known content");
         assert_eq!(s.push(frame(330)), Push::Appended(180));
         assert!(content(&s.finish().unwrap()) == content(&view(&p, 0, 730)));
+    }
+
+    #[test]
+    fn scrolling_back_a_little_is_not_a_lost_track() {
+        for p in [page(16, 300), page(330, 300)] {
+            let mut s = Stitcher::new(10_000);
+            for (top, pushed) in [(0, Push::Appended(100)), (60, Push::Appended(60)), (25, Push::Unchanged), (90, Push::Appended(30))] {
+                assert_eq!(s.push(view(&p, top, 100)), pushed, "{} px wide, at {top}", p.width());
+            }
+            assert_eq!(s.finish().unwrap(), view(&p, 0, 190));
+        }
+    }
+
+    /// Empty space at the bottom of the first frames looks like a footer, which must leave enough rows to match by.
+    #[test]
+    fn empty_space_does_not_become_a_tall_footer() {
+        let mut p = page(40, 250);
+        for (y, x) in (60..125).flat_map(|y| (0..40).map(move |x| (y, x))) {
+            p.put_pixel(x, y, image::Rgba([255; 4]));
+        }
+        let mut s = Stitcher::new(10_000);
+        for top in [0, 5, 53, 93, 130] {
+            assert!(matches!(s.push(view(&p, top, 120)), Push::Appended(_)), "at {top}");
+        }
+        assert_eq!(s.finish().unwrap(), p);
     }
 
     #[test]

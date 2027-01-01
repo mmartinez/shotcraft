@@ -48,6 +48,45 @@ fn beside(monitor: Rect, region: Rect, size: egui::Vec2) -> egui::Pos2 {
     }
 }
 
+/// How far auto-scroll goes at once. What a wheel notch moves differs between systems and apps, so it is measured.
+struct Pace {
+    /// Height of the area in pixels.
+    area: usize,
+    /// Notches to send next.
+    notches: usize,
+    /// Notches sent, and pixels moved, since the content last came to rest.
+    sent: usize,
+    moved: usize,
+    /// Most pixels one notch has moved the content so far.
+    notch_height: usize,
+}
+
+impl Pace {
+    fn new(area: usize) -> Self {
+        Self { area, notches: 1, sent: 0, moved: 0, notch_height: 1 }
+    }
+
+    /// Notches to send after a frame; 0 while smooth scrolling still moves the content or the track is lost.
+    fn next(&mut self, pushed: &Push) -> usize {
+        match pushed {
+            Push::Appended(rows) => self.moved += rows,
+            Push::NoMatch => {}
+            Push::Unchanged => {
+                if self.sent > 0 && self.moved > 0 {
+                    self.notch_height = self.moved.div_ceil(self.sent).max(self.notch_height);
+                    // At most half of the area at once: what is left must be enough to match by.
+                    self.notches = (self.area / 2 / self.notch_height).clamp(1, self.notches * 2);
+                    self.sent = 0;
+                }
+                self.moved = 0;
+                self.sent += self.notches;
+                return self.notches;
+            }
+        }
+        0
+    }
+}
+
 #[derive(Default)]
 struct Shared {
     stitcher: Option<Stitcher>,
@@ -117,8 +156,7 @@ fn capture_loop(shared: Arc<Mutex<Shared>>, monitor_id: u32, rect: IRect, center
     };
     // Created on first auto-scroll: on macOS it needs the Accessibility permission, plain capture does not.
     let mut enigo: Option<enigo::Enigo> = None;
-    // Wheel notches auto-scroll sends at once, how many it sent last, and the pixels one moved the content by at most.
-    let (mut notches, mut sent, mut notch_height) = (1, 0, 0);
+    let mut pace = Pace::new(rect.h as usize);
     loop {
         let (stop, running) = {
             let s = lock(&shared);
@@ -133,6 +171,7 @@ fn capture_loop(shared: Arc<Mutex<Shared>>, monitor_id: u32, rect: IRect, center
         }
         let frame = monitor.capture().map(|img| capture::crop(&img, rect));
         let mut s = lock(&shared);
+        let mut notches = 0;
         match frame {
             Ok(frame) => {
                 // The session took the stitcher: it is finishing.
@@ -142,15 +181,15 @@ fn capture_loop(shared: Arc<Mutex<Shared>>, monitor_id: u32, rect: IRect, center
                 s.unchanged = if pushed == Push::Unchanged { s.unchanged + 1 } else { 0 };
                 s.lost = if pushed == Push::NoMatch { s.lost + 1 } else { 0 };
                 s.auto_gave_up &= s.lost > 0;
-                if let Push::Appended(rows) = pushed {
+                if matches!(pushed, Push::Appended(_)) {
                     s.preview = s.stitcher.as_ref().and_then(|st| st.tail(1400));
-                    if sent > 0 {
-                        // At most half of the area at once: what is left must be enough to match by.
-                        notch_height = rows.div_ceil(sent).max(notch_height);
-                        notches = (rect.h as usize / 2 / notch_height.max(1)).clamp(1, 3);
-                    }
                 }
-                if full || (s.autoscroll && s.unchanged >= 3) {
+                if s.autoscroll {
+                    notches = pace.next(&pushed);
+                } else {
+                    pace = Pace::new(rect.h as usize);
+                }
+                if full || (s.autoscroll && s.unchanged > 3) {
                     s.running = false;
                     s.reached_end = true;
                 }
@@ -161,12 +200,9 @@ fn capture_loop(shared: Arc<Mutex<Shared>>, monitor_id: u32, rect: IRect, center
             }
             Err(e) => s.error = Some(e.to_string()),
         }
-        let (auto, lost) = (s.autoscroll && s.running, s.lost > 0);
+        let auto = s.autoscroll && s.running;
         drop(s);
-        if !auto {
-            sent = 0;
-        }
-        if auto {
+        if auto && notches > 0 {
             if enigo.is_none() {
                 match enigo::Enigo::new(&enigo::Settings::default()) {
                     Ok(e) => enigo = Some(e),
@@ -177,11 +213,9 @@ fn capture_loop(shared: Arc<Mutex<Shared>>, monitor_id: u32, rect: IRect, center
                     }
                 }
             }
-            // Going on after a lost frame would only widen the gap.
-            if let Some(e) = enigo.as_mut().filter(|_| !lost) {
+            if let Some(e) = enigo.as_mut() {
                 let _ = e.move_mouse(center.0, center.1, Coordinate::Abs);
                 let _ = e.scroll(notches as i32, Axis::Vertical);
-                sent = notches;
             }
             std::thread::sleep(Duration::from_millis(350));
         } else {
@@ -369,6 +403,38 @@ impl eframe::App for Countdown {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sends what `Pace` asks for to content that moves `notch` pixels per notch, `speed` of them at most from one
+    /// frame to the next. Returns the longest way between two frames and the notches it settled on.
+    fn paced(area: usize, notch: usize, speed: usize) -> (usize, usize) {
+        let mut pace = Pace::new(area);
+        let (mut to_go, mut furthest) = (0, 0);
+        for _ in 0..300 {
+            let step = speed.min(to_go);
+            to_go -= step;
+            furthest = furthest.max(step);
+            to_go += notch * pace.next(&if step > 0 { Push::Appended(step) } else { Push::Unchanged });
+        }
+        (furthest, pace.notches)
+    }
+
+    #[test]
+    fn auto_scroll_fits_its_steps_to_the_area() {
+        for (area, notch, notches) in [(300, 120, 1), (600, 120, 2), (1200, 20, 30), (600, 53, 5)] {
+            for speed in [7, 50, usize::MAX] {
+                let (furthest, settled) = paced(area, notch, speed);
+                assert_eq!(settled, notches, "area {area}, {notch} px a notch, {speed} px a frame");
+                assert!(furthest <= area / 2, "area {area}, {notch} px a notch: {furthest} px between two frames");
+            }
+        }
+    }
+
+    #[test]
+    fn auto_scroll_waits_while_the_track_is_lost() {
+        let mut pace = Pace::new(600);
+        assert_eq!(pace.next(&Push::Unchanged), 1);
+        assert_eq!(pace.next(&Push::NoMatch), 0);
+    }
 
     #[test]
     fn panel_placement_survives_a_screen_shorter_than_the_panel() {
