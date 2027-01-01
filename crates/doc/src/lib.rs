@@ -43,14 +43,16 @@ pub fn write_atomic_all<P: AsRef<Path>, B: AsRef<[u8]>>(files: &[(P, B)]) -> std
         let path = path.as_ref();
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let tmp = path.with_file_name(format!(".{name}.{}-{nanos}.tmp", std::process::id()));
-        let mut file = std::fs::File::options().write(true).create_new(true).open(&tmp)?;
-        temps.push((tmp, path));
-        // A file that only its owner may read stays that way. Some drives refuse this, such as USB sticks, where all files
-        // have the same permissions.
+        let mut new = std::fs::File::options();
+        new.write(true).create_new(true);
+        // A file that only its owner may read stays that way, and from the start: some drives refuse to change it later.
         #[cfg(unix)]
         if let Ok(old) = std::fs::metadata(path) {
-            let _ = file.set_permissions(old.permissions());
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            new.mode(old.permissions().mode() & 0o777);
         }
+        let mut file = new.open(&tmp)?;
+        temps.push((tmp, path));
         file.write_all(bytes.as_ref())?;
         file.sync_all()
     });
