@@ -54,7 +54,7 @@ struct Pace {
     area: usize,
     /// Notches to send next.
     notches: usize,
-    /// Notches sent, and pixels moved, since the content last came to rest.
+    /// Notches sent last, and pixels moved, since the content came to rest.
     sent: usize,
     moved: usize,
     /// Most pixels one notch has moved the content so far.
@@ -76,10 +76,10 @@ impl Pace {
                     self.notch_height = self.moved.div_ceil(self.sent).max(self.notch_height);
                     // At most half of the area at once: what is left must be enough to match by.
                     self.notches = (self.area / 2 / self.notch_height).clamp(1, self.notches * 2);
-                    self.sent = 0;
                 }
                 self.moved = 0;
-                self.sent += self.notches;
+                // Only the last ones: a busy app may have ignored those before, and too high a guess does no harm.
+                self.sent = self.notches;
                 return self.notches;
             }
         }
@@ -89,7 +89,8 @@ impl Pace {
 
 #[derive(Default)]
 struct Shared {
-    stitcher: Option<Stitcher>,
+    /// Pixels captured so far.
+    height: u32,
     running: bool,
     autoscroll: bool,
     stop: bool,
@@ -110,7 +111,7 @@ fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
 
 struct Session {
     shared: Arc<Mutex<Shared>>,
-    worker: Option<std::thread::JoinHandle<()>>,
+    worker: Option<std::thread::JoinHandle<Stitcher>>,
     region: Rect,
     preview_tex: Option<TextureHandle>,
     result: Rc<RefCell<Option<RgbaImage>>>,
@@ -124,7 +125,7 @@ pub fn run(monitor_id: Option<u32>, display: Option<usize>, rect: IRect, start: 
             .ok_or_else(|| anyhow::anyhow!("area is outside the display"))?;
     let region = region_logical(&shot, rect);
     let pos = beside(shot.logical_rect(), region, PANEL);
-    let shared = Arc::new(Mutex::new(Shared { stitcher: Some(Stitcher::new(MAX_HEIGHT)), running: start, autoscroll, ..Default::default() }));
+    let shared = Arc::new(Mutex::new(Shared { running: start, autoscroll, ..Default::default() }));
     let worker = {
         let shared = shared.clone();
         let id = shot.id;
@@ -148,11 +149,13 @@ pub fn run(monitor_id: Option<u32>, display: Option<usize>, rect: IRect, start: 
     Ok(result.borrow_mut().take())
 }
 
-fn capture_loop(shared: Arc<Mutex<Shared>>, monitor_id: u32, rect: IRect, center: (i32, i32)) {
+/// Returns what it captured once the session stops it.
+fn capture_loop(shared: Arc<Mutex<Shared>>, monitor_id: u32, rect: IRect, center: (i32, i32)) -> Stitcher {
     use enigo::{Axis, Coordinate, Mouse};
+    let mut stitcher = Stitcher::new(MAX_HEIGHT);
     let Some(monitor) = capture::Monitor::by_id(monitor_id) else {
         lock(&shared).error = Some("display disappeared".into());
-        return;
+        return stitcher;
     };
     // Created on first auto-scroll: on macOS it needs the Accessibility permission, plain capture does not.
     let mut enigo: Option<enigo::Enigo> = None;
@@ -163,33 +166,32 @@ fn capture_loop(shared: Arc<Mutex<Shared>>, monitor_id: u32, rect: IRect, center
             (s.stop, s.running)
         };
         if stop {
-            return;
+            return stitcher;
         }
         if !running {
             std::thread::sleep(Duration::from_millis(50));
             continue;
         }
-        let frame = monitor.capture().map(|img| capture::crop(&img, rect));
+        // Matching takes a while, so the panel must not wait for it.
+        let pushed = monitor.capture().map(|img| stitcher.push(capture::crop(&img, rect)));
+        let preview = matches!(pushed, Ok(Push::Appended(_))).then(|| stitcher.tail(1400)).flatten();
         let mut s = lock(&shared);
         let mut notches = 0;
-        match frame {
-            Ok(frame) => {
-                // The session took the stitcher: it is finishing.
-                let Some(stitcher) = s.stitcher.as_mut() else { return };
-                let pushed = stitcher.push(frame);
-                let full = stitcher.is_full();
+        match pushed {
+            Ok(pushed) => {
+                s.height = stitcher.height();
+                if preview.is_some() {
+                    s.preview = preview;
+                }
                 s.unchanged = if pushed == Push::Unchanged { s.unchanged + 1 } else { 0 };
                 s.lost = if pushed == Push::NoMatch { s.lost + 1 } else { 0 };
                 s.auto_gave_up &= s.lost > 0;
-                if matches!(pushed, Push::Appended(_)) {
-                    s.preview = s.stitcher.as_ref().and_then(|st| st.tail(1400));
-                }
                 if s.autoscroll {
                     notches = pace.next(&pushed);
                 } else {
                     pace = Pace::new(rect.h as usize);
                 }
-                if full || (s.autoscroll && s.unchanged > 3) {
+                if stitcher.is_full() || (s.autoscroll && s.unchanged > 3) {
                     s.running = false;
                     s.reached_end = true;
                 }
@@ -227,11 +229,8 @@ fn capture_loop(shared: Arc<Mutex<Shared>>, monitor_id: u32, rect: IRect, center
 impl Session {
     fn finish(&mut self, ctx: &egui::Context, keep: bool) {
         lock(&self.shared).stop = true;
-        if let Some(w) = self.worker.take() {
-            let _ = w.join();
-        }
+        let stitcher = self.worker.take().and_then(|w| w.join().ok());
         if keep {
-            let stitcher = lock(&self.shared).stitcher.take();
             *self.result.borrow_mut() = stitcher.and_then(Stitcher::finish);
         }
         self.closing = true;
@@ -278,8 +277,7 @@ impl eframe::App for Session {
             if s.error.is_none() && !s.stop && self.worker.as_ref().is_some_and(|w| w.is_finished()) {
                 s.error = Some("capture stopped unexpectedly".into());
             }
-            let height = s.stitcher.as_ref().map_or(0, Stitcher::height);
-            (s.running, s.autoscroll, s.reached_end, s.lost >= LOST_AFTER, s.auto_gave_up, height, s.error.clone(), s.preview.take())
+            (s.running, s.autoscroll, s.reached_end, s.lost >= LOST_AFTER, s.auto_gave_up, s.height, s.error.clone(), s.preview.take())
         };
         if let Some(p) = preview {
             let ci = egui::ColorImage::from_rgba_unmultiplied([p.width() as usize, p.height() as usize], p.as_raw());
@@ -330,6 +328,8 @@ impl eframe::App for Session {
                     if a {
                         s.running = true;
                         s.reached_end = false;
+                        // What stood still before says nothing about the end of the page.
+                        s.unchanged = 0;
                     }
                 }
             });
@@ -427,6 +427,16 @@ mod tests {
                 assert!(furthest <= area / 2, "area {area}, {notch} px a notch: {furthest} px between two frames");
             }
         }
+    }
+
+    #[test]
+    fn notches_that_a_busy_app_ignored_do_not_count() {
+        let mut pace = Pace::new(360);
+        for _ in 0..3 {
+            assert_eq!(pace.next(&Push::Unchanged), 1);
+        }
+        assert_eq!(pace.next(&Push::Appended(180)), 0);
+        assert_eq!(pace.next(&Push::Unchanged), 1, "two would move 360 px, the whole area");
     }
 
     #[test]
