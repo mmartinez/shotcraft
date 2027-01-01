@@ -45,21 +45,15 @@ pub fn write_atomic_all<P: AsRef<Path>, B: AsRef<[u8]>>(files: &[(P, B)]) -> std
         let tmp = path.with_file_name(format!(".{name}.{}-{nanos}.tmp", std::process::id()));
         let mut new = std::fs::File::options();
         new.write(true).create_new(true);
+        // A file that only its owner may read stays that way. This asks for it from the start, because some drives refuse to
+        // change it later, and never gives more than new files get here.
         #[cfg(unix)]
-        let old = std::fs::metadata(path).ok().map(|old| old.permissions());
-        // A file that only its owner may read stays that way, and from the start: some drives refuse to change it later.
-        #[cfg(unix)]
-        if let Some(old) = &old {
+        if let Ok(old) = std::fs::metadata(path) {
             use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-            new.mode(old.mode() & 0o777);
+            new.mode(old.permissions().mode() & 0o777);
         }
         let mut file = new.open(&tmp)?;
         temps.push((tmp, path));
-        // A new file can start with fewer than it asked for.
-        #[cfg(unix)]
-        if let Some(old) = old {
-            let _ = file.set_permissions(old);
-        }
         file.write_all(bytes.as_ref())?;
         file.sync_all()
     });
@@ -108,15 +102,13 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_replaced_file_keeps_its_permissions() {
+    fn a_replaced_file_stays_private() {
         use std::os::unix::fs::PermissionsExt;
         let path = std::env::temp_dir().join(format!("shotcraft-private-file-{}", std::process::id()));
-        for mode in [0o600, 0o666] {
-            std::fs::write(&path, b"old").unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
-            write_atomic(&path, b"new").unwrap();
-            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, mode);
-        }
+        std::fs::write(&path, b"old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        write_atomic(&path, b"new").unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         std::fs::remove_file(&path).ok();
     }
 
