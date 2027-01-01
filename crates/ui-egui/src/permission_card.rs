@@ -123,7 +123,14 @@ fn watch(ctx: &egui::Context, seen: Weak<Mutex<Seen>>) -> std::io::Result<()> {
             }
             drop(seen);
             let moving = changed.is_some_and(|at| at.elapsed() < Duration::from_secs(1));
-            std::thread::sleep(Duration::from_millis(if moving { 8 } else { 33 }));
+            let out_of_sight = now.window.is_some_and(|w| !w.on_screen);
+            std::thread::sleep(Duration::from_millis(if moving {
+                8
+            } else if out_of_sight {
+                250
+            } else {
+                33
+            }));
         }
     };
     std::thread::Builder::new().spawn(look).map(drop)
@@ -384,8 +391,10 @@ impl Docked {
         let level = if in_front {
             self.behind_since = None;
             // Once, so that Return and screen readers reach the card. Without an icon in the Dock, Cmd+Tab does not. While
-            // the user is in another app, the keyboard stays there.
-            if !std::mem::replace(&mut self.focused, true) {
+            // the user is in another app, the keyboard stays there. If System Settings was open already, the card is there
+            // before System Settings takes the keyboard, so it waits for that.
+            if !self.focused && !ctx.input(|i| i.focused) {
+                self.focused = true;
                 ctx.send_viewport_cmd(ViewportCommand::Focus);
             }
             WindowLevel::AlwaysOnTop

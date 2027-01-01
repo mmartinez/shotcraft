@@ -165,8 +165,11 @@ mod mac_window {
     /// the right one, and when that fails, no card opens. Whoever goes to another page keeps the card until they close it.
     pub fn settings_window(id: Option<u32>) -> Option<SettingsWindow> {
         autoreleasepool(|_| match id {
-            Some(id) => windows(CGWindowListOption::OptionIncludingWindow, id)
-                .find(|w| number(w, ns_string!("kCGWindowNumber")) == Some(id.into()))
+            // Asked for alone, a window is only found while it is on the screen. The list of all windows has it on another
+            // Space too, and takes longer.
+            Some(id) => [(CGWindowListOption::OptionIncludingWindow, id), (CGWindowListOption::OptionAll, 0)]
+                .into_iter()
+                .find_map(|(option, of)| windows(option, of).find(|w| number(w, ns_string!("kCGWindowNumber")) == Some(id.into())))
                 .and_then(|w| read(&w)),
             None => {
                 let app = NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(SYSTEM_SETTINGS)).firstObject()?;
