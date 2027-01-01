@@ -84,9 +84,8 @@ struct Watched {
 }
 
 impl Watched {
-    fn start(cmd: &mut Command, stdout: Stdio) -> Result<Self> {
-        let dir = run_dir();
-        std::fs::create_dir_all(&dir)?;
+    fn start(cmd: &mut Command, stdout: Stdio, dir: &Path) -> Result<Self> {
+        std::fs::create_dir_all(dir)?;
         let log = dir.join(format!("launch-{}-{}.log", std::process::id(), nanos()));
         let child = cmd.stdin(Stdio::null()).stdout(stdout).stderr(std::fs::File::create(&log)?).spawn()?;
         Ok(Self { child, log })
@@ -122,11 +121,16 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<std::ffi::OsStr>,
 {
-    let mut mode = Watched::start(this_app().args(args), Stdio::null())?;
+    open_with(this_app().args(args), &run_dir(), "the window did not open")
+}
+
+/// `open` for any command that opens something and may last as long as that does. `failed` says what went wrong.
+pub(crate) fn open_with(cmd: &mut Command, dir: &Path, failed: &str) -> Result<()> {
+    let mut mode = Watched::start(cmd, Stdio::null(), dir)?;
     for _ in 0..OPEN_POLLS {
         if let Some(status) = mode.child.try_wait()? {
             if !status.success() {
-                return Err(mode.failure("the window did not open"));
+                return Err(mode.failure(failed));
             }
             break;
         }
@@ -208,7 +212,7 @@ fn serve_from(kind: &str, path: &Path) -> Result<()> {
             return Err(Error::Other("the clipboard was not set: another copy has not finished".into()));
         }
     }
-    let mut helper = Watched::start(this_app().args(["clipboard-serve", kind]).arg(path), Stdio::piped())?;
+    let mut helper = Watched::start(this_app().args(["clipboard-serve", kind]).arg(path), Stdio::piped(), &run_dir())?;
     let (tx, rx) = std::sync::mpsc::channel();
     if let Some(out) = helper.child.stdout.take() {
         // A thread that cannot start takes `tx` with it, so the copy fails below instead of panicking here.

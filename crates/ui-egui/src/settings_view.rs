@@ -1,7 +1,9 @@
 //! Settings window: a sidebar of pages, each a stack of grouped rows with the label on the left and its control on
 //! the right. Changes are saved immediately; the tray daemon reloads shortcuts on change.
 
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::str::FromStr;
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
@@ -61,7 +63,7 @@ struct SettingsApp {
     /// Why the last key combination was rejected while recording a shortcut.
     shortcut_error: Option<String>,
     login: StartAtLogin,
-    agents: AgentList,
+    agents: Rc<RefCell<AgentList>>,
     /// The last save failure; cleared by the next successful save.
     error: Option<String>,
     headers_text: String,
@@ -90,7 +92,9 @@ pub fn run(tab: Option<String>) -> anyhow::Result<()> {
     let modified = Settings::modified();
     let settings = Settings::load();
     let login = StartAtLogin::ask();
-    theme::run("shotcraft-settings", builder, move |ctx| SettingsApp {
+    let agents = Rc::new(RefCell::new(AgentList::default()));
+    let app_agents = agents.clone();
+    let closed = theme::run("shotcraft-settings", builder, move |ctx| SettingsApp {
         headers_text: settings.upload.headers.join("\n"),
         saved: settings.clone(),
         settings,
@@ -99,13 +103,15 @@ pub fn run(tab: Option<String>) -> anyhow::Result<()> {
         recording: None,
         shortcut_error: None,
         login: StartAtLogin::new(login),
-        agents: AgentList::default(),
+        agents: app_agents,
         error: None,
         icon: theme::app_icon(128).map(|(rgba, size)| {
             let size = size as usize;
             ctx.load_texture("app-icon", egui::ColorImage::from_rgba_unmultiplied([size, size], &rgba), egui::TextureOptions::LINEAR)
         }),
-    })
+    });
+    agents.borrow_mut().finish();
+    closed
 }
 
 /// global-hotkey name for an egui key (`KeyA`, `Digit1`, `F5`, …).
@@ -674,7 +680,7 @@ impl SettingsApp {
         ui.add_space(12.0);
         ui.label(RichText::new("Let your agents take screenshots").font(medium(15.0)).color(ui.visuals().strong_text_color()));
         ui.label("They can capture, read text and hand pictures back to you.");
-        self.agents.show(ui);
+        self.agents.borrow_mut().show(ui);
     }
 
     fn advanced(&mut self, ui: &mut Ui) {
@@ -801,7 +807,7 @@ mod tests {
             recording: None,
             shortcut_error: None,
             login: StartAtLogin { on: None, left: false },
-            agents: AgentList::default(),
+            agents: Rc::default(),
             error: None,
             headers_text: String::new(),
             icon: None,

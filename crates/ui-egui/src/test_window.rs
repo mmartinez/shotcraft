@@ -22,6 +22,10 @@ impl<A: eframe::App> Window<A> {
             let mut again = std::process::Command::new(std::env::current_exe().unwrap());
             again.args(["--exact", &format!("{module}::{test}")]).env("SHOTCRAFT_HOME", &home).env(CHILD, "1");
             again.env_remove("XDG_SESSION_TYPE"); // The windows differ in a Wayland session.
+            if cfg!(unix) {
+                // Without the programs of the user.
+                again.env("PATH", "/usr/bin:/bin").env("SHELL", home.join("no shell"));
+            }
             let out = again.output().unwrap();
             std::fs::remove_dir_all(&home).ok();
             let report = String::from_utf8_lossy(&out.stdout);

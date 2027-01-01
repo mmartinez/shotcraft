@@ -11,19 +11,22 @@ use shotcraft_engine::agents::{Agent, Agents, Connection};
 use shotcraft_engine::{Error, Result};
 
 use crate::settings_view::{Rows, done, group, info};
-use crate::theme;
+use crate::{platform, theme};
 
 type Found = Vec<(Agent, Result<Connection>)>;
 /// The connection after a change, and why the change failed.
 type Changed = (Result<Connection>, Option<Error>);
 
-/// The list. It works on threads of its own, and starts when it is first shown.
+/// The list. It works on threads of its own, and starts when it is first shown. A window with the list calls `finish`
+/// once it is closed.
 #[derive(Default)]
 pub(crate) struct AgentList {
     agents: Option<Arc<Agents>>,
     /// `None` until the first look is over.
     rows: Option<Vec<Row>>,
     looking: Option<JoinHandle<Found>>,
+    /// Look again as soon as no look or change is under way.
+    look_again: bool,
     /// The last frame that showed the list in a window in use.
     seen: Option<u64>,
     /// What became of the click on Copy Setup.
@@ -35,6 +38,8 @@ struct Row {
     /// The connection, or why it is not known.
     now: Result<Connection, String>,
     work: Option<(Change, JoinHandle<Changed>)>,
+    /// It has changed since the last look started, which may have seen it as it was before.
+    changed: bool,
     /// Why the last change failed.
     problem: Option<String>,
     /// What the user has to do after connecting.
@@ -54,7 +59,7 @@ enum Click {
 
 impl Row {
     fn new(agent: Agent) -> Self {
-        Self { agent, now: Ok(Connection::None), work: None, problem: None, next: None }
+        Self { agent, now: Ok(Connection::None), work: None, changed: false, problem: None, next: None }
     }
 
     fn start(&mut self, agents: &Arc<Agents>, change: Change) {
@@ -63,11 +68,11 @@ impl Row {
             let result = if change == Change::Connect { agents.connect(agent) } else { agents.disconnect(agent) };
             match result {
                 Ok(now) => (Ok(now), None),
-                // Part of it may be done: another copy goes before this one comes.
+                // Part of it may be done.
                 Err(e) => (agents.connection(agent), Some(e)),
             }
         };
-        (self.problem, self.next) = (None, None);
+        (self.problem, self.next, self.changed) = (None, None, true);
         self.work = Some((change, std::thread::spawn(work)));
     }
 
@@ -84,13 +89,17 @@ impl Row {
             Agent::Codex => "Start a new session in Codex to use it",
             Agent::Cursor => "Cursor asks you to confirm it",
         });
+        if self.agent == Agent::Cursor && self.now == Ok(Connection::ThisCopy) {
+            self.next = None; // It asks only before it adds something.
+        }
         self.problem = problem.map(|e| e.to_string());
     }
 
-    fn show(&self, rows: &mut Rows<'_>) -> Option<Click> {
+    fn show(&self, rows: &mut Rows<'_>, looking: bool) -> Option<Click> {
         let name = self.agent.name();
         let other = match &self.now {
             Ok(Connection::Other(other)) => Some(format!("Connected with another path: {other}")),
+            Ok(Connection::Off) => Some(format!("Turned off in {name}")),
             _ => None,
         };
         // The name of the app itself has changed.
@@ -102,14 +111,16 @@ impl Row {
                 return None;
             }
             match &self.now {
-                Err(_) => named(ui.button("Try Again"), &format!("Try {name} again")).then_some(Click::LookAgain),
+                Err(_) => named(ui.add_enabled(!looking, Button::new("Try Again")), &format!("Try {name} again")).then_some(Click::LookAgain),
                 Ok(Connection::None) => named(ui.add(primary("Connect")), &format!("Connect {name}")).then_some(Click::Change(Change::Connect)),
                 Ok(now) => {
-                    let connect = if *now == Connection::ThisCopy {
-                        done(ui, "Connected");
-                        false
-                    } else {
-                        named(ui.button("Use This Copy"), &format!("Connect {name} to this copy"))
+                    let connect = match now {
+                        Connection::ThisCopy => {
+                            done(ui, "Connected");
+                            false
+                        }
+                        Connection::Other(_) => named(ui.button("Use This Copy"), &format!("Connect {name} to this copy")),
+                        _ => named(ui.add(primary("Connect")), &format!("Connect {name}")),
                     };
                     let weak = RichText::new("Disconnect").size(12.0).color(ui.visuals().weak_text_color());
                     let disconnect = named(ui.add(Button::new(weak).frame_when_inactive(false)), &format!("Disconnect {name}"));
@@ -136,7 +147,11 @@ fn named(button: Response, name: &str) -> bool {
 
 impl AgentList {
     fn look(&mut self) {
-        let agents = self.agents.get_or_insert_with(|| Arc::new(Agents::here())).clone();
+        // New ones each time: the user may have installed an agent since.
+        let agents = Arc::new(Agents::here());
+        self.agents = Some(agents.clone());
+        self.look_again = false;
+        self.rows.iter_mut().flatten().for_each(|row| row.changed = false);
         self.looking = Some(std::thread::spawn(move || agents.find()));
     }
 
@@ -148,8 +163,8 @@ impl AgentList {
             let mut rows: Vec<Row> = Vec::new();
             for (agent, now) in looking.join().unwrap_or_default() {
                 let mut row = before.iter().position(|row| row.agent == agent).map_or_else(|| Row::new(agent), |at| before.swap_remove(at));
-                // A change that is under way knows better.
-                if row.work.is_none() {
+                // The change knows better.
+                if !row.changed {
                     let now = now.map_err(|e| e.to_string());
                     if now != row.now {
                         (row.problem, row.next) = (None, None);
@@ -158,32 +173,45 @@ impl AgentList {
                 }
                 rows.push(row);
             }
+            rows.extend(before.into_iter().filter(|row| row.work.is_some()));
             self.rows = Some(rows);
         }
         for row in self.rows.iter_mut().flatten() {
             row.finish();
         }
         let frame = ctx.cumulative_frame_nr();
-        let back = ctx.input(|i| i.focused) && self.seen.replace(frame).is_none_or(|last| last + 1 < frame);
-        if self.looking.is_none() && (back || self.rows.is_none()) {
+        self.look_again |= ctx.input(|i| i.focused) && self.seen.replace(frame).is_none_or(|last| last + 1 < frame);
+        let changing = self.rows.iter().flatten().any(|row| row.work.is_some());
+        if (self.look_again || self.rows.is_none()) && self.looking.is_none() && !changing {
             self.look();
         }
-        if self.looking.is_some() || self.rows.iter().flatten().any(|row| row.work.is_some()) {
+        if self.looking.is_some() || changing {
             ctx.request_repaint_after(Duration::from_millis(100));
+        }
+    }
+
+    /// Waits for the changes that are under way, which would otherwise end halfway with this process. They have a time limit.
+    pub(crate) fn finish(&mut self) {
+        let changes: Vec<_> = self.rows.iter_mut().flatten().filter_map(|row| row.work.take()).collect();
+        if !changes.is_empty() {
+            platform::let_windows_go();
+        }
+        for (_, work) in changes {
+            let _ = work.join();
         }
     }
 
     pub(crate) fn show(&mut self, ui: &mut Ui) {
         self.follow(ui.ctx());
-        let mut look = false;
+        let looking = self.looking.is_some();
         let mut copy = false;
         group(ui, "", |rows| {
             match (&mut self.rows, &self.agents) {
                 (Some(list), Some(agents)) => {
                     for row in list {
-                        match row.show(rows) {
+                        match row.show(rows, looking) {
                             Some(Click::Change(change)) => row.start(agents, change),
-                            Some(Click::LookAgain) => look = true,
+                            Some(Click::LookAgain) => self.look_again = true,
                             None => {}
                         }
                     }
@@ -200,9 +228,6 @@ impl AgentList {
                 rows.detail(problem);
             }
         });
-        if look {
-            self.look();
-        }
         if let Some(agents) = self.agents.as_ref().filter(|_| copy) {
             self.copied = Some(agents.setup().map(|setup| ui.ctx().copy_text(setup)).map_err(|e| e.to_string()));
         }
@@ -247,25 +272,42 @@ add)
   while [ -f "$SHOTCRAFT_HOME/hold" ]; do sleep 0.05; done
   [ -f "$SHOTCRAFT_HOME/fail" ] && { echo "the disk is full" >&2; exit 1; }
   printf '{"mcpServers": {"shotcraft": {"command": "%s", "args": ["mcp"]}}}' "$7" > "$list" ;;
+add-json) printf '{"mcpServers": {"shotcraft": %s}}' "$6" > "$list" ;;
 remove) echo '{}' > "$list" ;;
 esac
 "#;
 
-    /// The list, with Claude Code in place and this in its settings.
+    /// Stands in for Codex, with its answer in the file `codex`. It counts the questions in `asked`, and waits while
+    /// there is a file `wait`.
+    const CODEX: &str = r#"#!/bin/sh
+cd "$SHOTCRAFT_HOME"
+case "$2" in
+get)
+  echo >> asked
+  while [ -f wait ]; do sleep 0.05; done
+  [ -f codex ] && exec cat codex
+  echo "Error: No MCP server named 'shotcraft' found." >&2; exit 1 ;;
+remove) rm codex ;;
+esac
+"#;
+
+    /// The list, with both in place and this in its settings.
     fn window(test: &str, settings: &str) -> Option<Window<Page>> {
         let window = Window::open(module_path!(), test, vec2(560.0, 400.0), Page::default)?;
         let (bin, claude) = (home().join(".local").join("bin"), home().join(".claude"));
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::create_dir_all(&claude).unwrap();
         std::fs::write(claude.join(".claude.json"), settings).unwrap();
-        std::fs::write(bin.join("claude"), CLAUDE).unwrap();
-        std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        for (name, script) in [("claude", CLAUDE), ("codex", CODEX)] {
+            std::fs::write(bin.join(name), script).unwrap();
+            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         Some(window)
     }
 
     /// Waits until the window shows a text, or no longer does.
     fn wait(window: &mut Window<Page>, text: &str, there: bool) {
-        let end = Instant::now() + Duration::from_secs(20);
+        let end = Instant::now() + Duration::from_secs(8);
         while window.shows(text) != there {
             assert!(Instant::now() < end, "{text}, wanted {there}: {:?}", window.frame(&[]));
             std::thread::sleep(Duration::from_millis(20));
@@ -297,7 +339,11 @@ esac
 
         window.click("Disconnect");
         wait(&mut window, "Disconnecting…", false);
-        assert!(window.shows("Connect") && !window.shows("Connected") && !window.shows("Start a new session in Claude Code to use it"));
+        assert!(
+            window.spoken().contains(&"Connect Claude Code".to_owned())
+                && !window.shows("Connected")
+                && !window.shows("Start a new session in Claude Code to use it")
+        );
     }
 
     #[test]
@@ -322,9 +368,9 @@ esac
         std::fs::write(home().join("fail"), "").unwrap();
         window.click("Use This Copy");
         wait_for(&mut window, "Claude Code reported a problem. Solve it, then try again. It said: the disk is full");
-        assert!(!window.shows("Use This Copy"), "the other copy is gone already");
+        assert!(window.shows("Connected with another path: /old/shotcraft"), "the other copy stays");
         std::fs::remove_file(home().join("fail")).unwrap();
-        window.click("Connect");
+        window.click("Use This Copy");
         wait_for(&mut window, "Connected");
         assert!(!window.shows("Connected with another path: /old/shotcraft"));
     }
@@ -337,8 +383,79 @@ esac
         std::fs::write(home().join(".claude").join(".claude.json"), "{}").unwrap();
         window.click("Try Again");
         wait(&mut window, "Try Again", false);
-        assert!(window.shows("Connect"));
+        assert!(window.spoken().contains(&"Connect Claude Code".to_owned()));
         assert!(!texts(&mut window).iter().any(|text| text.contains("cannot be read")));
+    }
+
+    /// Waits until Codex was asked this often.
+    fn asked(window: &mut Window<Page>, times: usize) {
+        let end = Instant::now() + Duration::from_secs(8);
+        while std::fs::read_to_string(home().join("asked")).unwrap_or_default().lines().count() < times {
+            assert!(Instant::now() < end, "Codex was not asked");
+            window.frame(&[]);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_look_from_before_a_change_does_not_undo_it() {
+        let Some(mut window) = window("a_look_from_before_a_change_does_not_undo_it", "{}") else { return };
+        wait_for(&mut window, "Connect");
+        std::fs::write(home().join("wait"), "").unwrap();
+        window.app.0.look_again = true;
+        asked(&mut window, 2); // after Claude Code
+        window.click("Connect");
+        wait_for(&mut window, "Connected");
+        assert!(window.app.0.looking.is_some());
+        std::fs::remove_file(home().join("wait")).unwrap();
+        wait(&mut window, "Connecting…", false);
+        let end = Instant::now() + Duration::from_secs(8);
+        while window.app.0.looking.is_some() {
+            assert!(Instant::now() < end);
+            window.frame(&[]);
+        }
+        assert!(window.shows("Connected") && window.shows("Start a new session in Claude Code to use it"));
+    }
+
+    #[test]
+    fn one_look_at_a_time() {
+        let Some(mut window) = window("one_look_at_a_time", "{") else { return };
+        wait_for(&mut window, "Try Again");
+        window.frame(&[]);
+        assert!(window.app.0.looking.is_none(), "one is enough to open the page");
+        std::fs::write(home().join("wait"), "").unwrap();
+        window.click("Try Again");
+        asked(&mut window, 2);
+        window.click("Try Again");
+        assert!(!window.app.0.look_again, "it is off while a look is under way");
+        std::fs::remove_file(home().join("wait")).unwrap();
+    }
+
+    #[test]
+    fn what_is_turned_off_in_codex_can_go() {
+        let Some(mut window) = window("what_is_turned_off_in_codex_can_go", "{}") else { return };
+        std::fs::write(home().join("codex"), r#"{"enabled": false, "transport": {"command": "/old/shotcraft", "args": ["mcp"]}}"#).unwrap();
+        wait_for(&mut window, "Turned off in Codex");
+        assert!(window.spoken().contains(&"Connect Codex".to_owned()) && !window.shows("Connected"));
+        window.click("Disconnect");
+        wait(&mut window, "Turned off in Codex", false);
+        wait(&mut window, "Disconnecting…", false);
+        assert!(!home().join("codex").exists());
+    }
+
+    #[test]
+    fn a_closed_window_completes_its_change() {
+        let Some(mut window) = window("a_closed_window_completes_its_change", "{}") else { return };
+        wait_for(&mut window, "Connect");
+        std::fs::write(home().join("hold"), "").unwrap();
+        window.click("Connect");
+        let release = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(300));
+            std::fs::remove_file(home().join("hold")).unwrap();
+        });
+        window.app.0.finish();
+        release.join().unwrap();
+        assert!(std::fs::read_to_string(home().join(".claude").join(".claude.json")).unwrap().contains("mcpServers"));
     }
 
     #[test]
