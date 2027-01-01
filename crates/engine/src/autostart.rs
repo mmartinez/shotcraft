@@ -24,8 +24,8 @@ mod system {
     use std::io::ErrorKind;
     use std::path::{Path, PathBuf};
 
-    use super::desktop_entry::{desktop_entry, program, start_command, starts};
-    use crate::share::installed_path;
+    use super::desktop_entry::{desktop_entry, program, starts};
+    use crate::share::lasting_program;
     use crate::{APP_ID, Error, Result, doc};
 
     fn entry_path() -> Result<PathBuf> {
@@ -34,8 +34,7 @@ mod system {
     }
 
     fn this_entry() -> Result<String> {
-        let var = |name| std::env::var_os(name).map(PathBuf::from);
-        let (program, unpack) = start_command(installed_path(std::env::current_exe()?), var("APPDIR"), var("APPIMAGE"));
+        let (program, unpack) = lasting_program()?;
         // GNOME's library finds no program with a % in its path, however it is written.
         let text = program.to_str().filter(|path| !path.contains(|c: char| c == '%' || c.is_control()));
         let text = text.ok_or_else(|| Error::Other(format!("desktops cannot start it, because its path has a special character: {}", program.display())))?;
@@ -125,23 +124,8 @@ fn only_program(command: &str) -> Option<&str> {
 /// The file in the user's autostart folder (freedesktop.org Autostart and Desktop Entry specifications).
 #[cfg(any(target_os = "linux", test))]
 mod desktop_entry {
-    use std::path::PathBuf;
-
-    /// For AppImages on systems without FUSE.
+    /// `share::UNPACK` after the quoted program.
     const UNPACK: &str = "\" --appimage-extract-and-run";
-
-    /// The program to start, and whether it is an AppImage that has to unpack itself. An AppImage runs from a
-    /// temporary `$APPDIR` that is gone at the next login, so it is the file itself that has to start. Another app's
-    /// AppImage may have started us, so the variables count only when we run from that folder.
-    pub fn start_command(exe: PathBuf, appdir: Option<PathBuf>, appimage: Option<PathBuf>) -> (PathBuf, bool) {
-        match (appdir, appimage) {
-            (Some(dir), Some(file)) if exe.starts_with(&dir) => {
-                let unpacked = dir.file_name().is_some_and(|name| name.to_string_lossy().starts_with("appimage_extracted_"));
-                (file, unpacked)
-            }
-            _ => (exe, false),
-        }
-    }
 
     pub fn desktop_entry(program: &str, unpack: bool) -> String {
         // Quoting for Exec puts a backslash before these; a desktop entry then needs every backslash doubled.
@@ -170,24 +154,8 @@ mod desktop_entry {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use super::desktop_entry::*;
     use super::only_program;
-
-    #[test]
-    fn an_appimage_starts_its_file_not_the_unpacked_folder() {
-        let start = |exe: &str, appdir: Option<&str>, appimage: Option<&str>| {
-            let (program, unpack) = start_command(exe.into(), appdir.map(PathBuf::from), appimage.map(PathBuf::from));
-            (program.to_string_lossy().into_owned(), unpack)
-        };
-        let image = Some("/home/me/ShotCraft.AppImage");
-        assert_eq!(start("/tmp/.mount_Sho/usr/bin/shotcraft", Some("/tmp/.mount_Sho"), image), ("/home/me/ShotCraft.AppImage".into(), false));
-        let unpacked = "/tmp/appimage_extracted_0a1b";
-        assert_eq!(start(&format!("{unpacked}/usr/bin/shotcraft"), Some(unpacked), image), ("/home/me/ShotCraft.AppImage".into(), true));
-        assert_eq!(start("/usr/bin/shotcraft", None, None), ("/usr/bin/shotcraft".into(), false));
-        assert_eq!(start("/usr/bin/shotcraft", Some("/tmp/.mount_Ter"), Some("/home/me/Terminal.AppImage")), ("/usr/bin/shotcraft".into(), false));
-    }
 
     #[test]
     fn the_program_is_quoted_for_the_desktop() {
@@ -246,7 +214,7 @@ mod tests {
         super::set(true).unwrap();
         assert_eq!(super::is_on(), Some(true));
         let ours = entry();
-        assert_eq!(program(&ours).map(PathBuf::from), std::env::current_exe().ok());
+        assert_eq!(program(&ours).map(Into::into), std::env::current_exe().ok());
         std::fs::write(&path, desktop_entry("/gone/shotcraft", false)).unwrap();
         super::refresh().unwrap();
         assert_eq!(entry(), ours, "this program takes the place of one that is gone");

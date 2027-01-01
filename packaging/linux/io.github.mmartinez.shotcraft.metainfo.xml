@@ -20,6 +20,7 @@
       <li>Backgrounds with padding, rounded corners and shadows</li>
       <li>On-device text recognition and QR code reading</li>
       <li>Pinned screenshots, capture history and drag and drop into other apps</li>
+      <li>Screenshots for AI agents such as Claude Code, Codex and Cursor, connected in Settings</li>
       <li>Every capture mode is a command you can bind to a keyboard shortcut</li>
     </ul>
   </description>

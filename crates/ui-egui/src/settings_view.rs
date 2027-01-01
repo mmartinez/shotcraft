@@ -1,7 +1,9 @@
 //! Settings window: a sidebar of pages, each a stack of grouped rows with the label on the left and its control on
 //! the right. Changes are saved immediately; the tray daemon reloads shortcuts on change.
 
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::str::FromStr;
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
@@ -17,6 +19,7 @@ use shotcraft_engine::config::{self, ExportFormat, QuickAccessSide, Settings, Wi
 use shotcraft_engine::doc::fonts;
 use shotcraft_engine::{autostart, share};
 
+use crate::agents_view::AgentList;
 use crate::{mac_keys, theme};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -26,17 +29,19 @@ enum Tab {
     QuickAccess,
     Screenshots,
     Cloud,
+    Agents,
     Advanced,
     About,
 }
 
 /// Page, the name `open-settings --tab` takes, sidebar icon and title.
-const TABS: [(Tab, &str, &str, &str); 7] = [
+const TABS: [(Tab, &str, &str, &str); 8] = [
     (Tab::General, "general", icon::GEAR, "General"),
     (Tab::Shortcuts, "shortcuts", icon::KEYBOARD, "Shortcuts"),
     (Tab::QuickAccess, "quickaccess", icon::IMAGE_SQUARE, "Quick Access"),
     (Tab::Screenshots, "screenshots", icon::CAMERA, "Capture"),
     (Tab::Cloud, "cloud", icon::CLOUD_ARROW_UP, "Upload"),
+    (Tab::Agents, "agents", icon::ROBOT, "Agents"),
     (Tab::Advanced, "advanced", icon::SLIDERS_HORIZONTAL, "Advanced"),
     (Tab::About, "about", icon::INFO, "About"),
 ];
@@ -58,6 +63,7 @@ struct SettingsApp {
     /// Why the last key combination was rejected while recording a shortcut.
     shortcut_error: Option<String>,
     login: StartAtLogin,
+    agents: Rc<RefCell<AgentList>>,
     /// The last save failure; cleared by the next successful save.
     error: Option<String>,
     headers_text: String,
@@ -86,7 +92,9 @@ pub fn run(tab: Option<String>) -> anyhow::Result<()> {
     let modified = Settings::modified();
     let settings = Settings::load();
     let login = StartAtLogin::ask();
-    theme::run("shotcraft-settings", builder, move |ctx| SettingsApp {
+    let agents = Rc::new(RefCell::new(AgentList::default()));
+    let app_agents = agents.clone();
+    let closed = theme::run("shotcraft-settings", builder, move |ctx| SettingsApp {
         headers_text: settings.upload.headers.join("\n"),
         saved: settings.clone(),
         settings,
@@ -95,12 +103,15 @@ pub fn run(tab: Option<String>) -> anyhow::Result<()> {
         recording: None,
         shortcut_error: None,
         login: StartAtLogin::new(login),
+        agents: app_agents,
         error: None,
         icon: theme::app_icon(128).map(|(rgba, size)| {
             let size = size as usize;
             ctx.load_texture("app-icon", egui::ColorImage::from_rgba_unmultiplied([size, size], &rgba), egui::TextureOptions::LINEAR)
         }),
-    })
+    });
+    agents.borrow_mut().finish();
+    closed
 }
 
 /// global-hotkey name for an egui key (`KeyA`, `Digit1`, `F5`, …).
@@ -348,6 +359,12 @@ impl Rows<'_> {
             control,
         );
         inner
+    }
+
+    /// More about the row above, in as many lines as it takes.
+    pub(crate) fn detail(&mut self, text: &str) {
+        self.ui.label(RichText::new(text).font(help_font()));
+        self.ui.add_space(ROW_PAD);
     }
 
     fn switch(&mut self, label: &str, help: Option<&str>, on: &mut bool) -> Response {
@@ -663,6 +680,13 @@ impl SettingsApp {
         note(ui, "Uploads send the capture as a multipart/form-data POST and copy the link from the response.");
     }
 
+    fn agents(&mut self, ui: &mut Ui) {
+        ui.add_space(12.0);
+        ui.label(RichText::new("Let your agents take screenshots").font(medium(15.0)).color(ui.visuals().strong_text_color()));
+        ui.label("They can capture, read text and hand pictures back to you.");
+        self.agents.borrow_mut().show(ui);
+    }
+
     fn advanced(&mut self, ui: &mut Ui) {
         let s = &mut self.settings;
         let history = config::history_dir().display().to_string();
@@ -738,6 +762,7 @@ impl eframe::App for SettingsApp {
                         Tab::QuickAccess => self.quick_access(ui),
                         Tab::Screenshots => self.capture(ui),
                         Tab::Cloud => self.upload(ui),
+                        Tab::Agents => self.agents(ui),
                         Tab::Advanced => self.advanced(ui),
                         Tab::About => self.about(ui),
                     }
@@ -786,6 +811,7 @@ mod tests {
             recording: None,
             shortcut_error: None,
             login: StartAtLogin { on: None, left: false },
+            agents: Rc::default(),
             error: None,
             headers_text: String::new(),
             icon: None,

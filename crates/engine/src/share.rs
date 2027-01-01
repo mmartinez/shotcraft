@@ -28,6 +28,28 @@ pub(crate) fn installed_path(exe: PathBuf) -> PathBuf {
     }
 }
 
+/// Makes an AppImage unpack itself, for systems without FUSE.
+pub(crate) const UNPACK: &str = "--appimage-extract-and-run";
+
+/// The program that others can start later, also after an update, and whether it needs `UNPACK`.
+pub(crate) fn lasting_program() -> Result<(PathBuf, bool)> {
+    let var = |name| std::env::var_os(name).map(PathBuf::from);
+    Ok(start_command(installed_path(std::env::current_exe()?), var("APPDIR"), var("APPIMAGE")))
+}
+
+/// The program to start, and whether it is an AppImage that has to unpack itself. An AppImage runs from a
+/// temporary `$APPDIR` that is gone at the next login, so it is the file itself that has to start. Another app's
+/// AppImage may have started us, so the variables count only when we run from that folder.
+fn start_command(exe: PathBuf, appdir: Option<PathBuf>, appimage: Option<PathBuf>) -> (PathBuf, bool) {
+    match (appdir, appimage) {
+        (Some(dir), Some(file)) if exe.starts_with(&dir) => {
+            let unpacked = dir.file_name().is_some_and(|name| name.to_string_lossy().starts_with("appimage_extracted_"));
+            (file, unpacked)
+        }
+        _ => (exe, false),
+    }
+}
+
 /// Start a child without waiting for it. It gets none of our standard streams: a child that outlives us
 /// (the clipboard owner, a window) would otherwise hold the caller's pipes open, and a caller reading
 /// them (an MCP host, `shotcraft … 2>&1 | cat`) would wait until that child exits.
@@ -89,9 +111,8 @@ struct Watched {
 }
 
 impl Watched {
-    fn start(cmd: &mut Command, stdout: Stdio) -> Result<Self> {
-        let dir = run_dir();
-        std::fs::create_dir_all(&dir)?;
+    fn start(cmd: &mut Command, stdout: Stdio, dir: &Path) -> Result<Self> {
+        std::fs::create_dir_all(dir)?;
         let log = dir.join(format!("launch-{}-{}.log", std::process::id(), nanos()));
         let child = cmd.stdin(Stdio::null()).stdout(stdout).stderr(std::fs::File::create(&log)?).spawn()?;
         Ok(Self { child, log })
@@ -116,9 +137,9 @@ impl Watched {
     }
 }
 
-/// How long a window mode gets to fail before it counts as open (40 polls 50 ms apart); failures such as
-/// no display or a bad file come within milliseconds.
-const OPEN_POLLS: u32 = 40;
+/// How long a window mode gets to fail before it counts as open; failures such as no display or a bad file come within
+/// milliseconds.
+const OPEN_LIMIT: Duration = Duration::from_secs(2);
 
 /// Launch a window mode like `spawn`, but report a launch that fails within the first two seconds, with the
 /// mode's error text.
@@ -127,11 +148,17 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<std::ffi::OsStr>,
 {
-    let mut mode = Watched::start(this_app().args(args), Stdio::null())?;
-    for _ in 0..OPEN_POLLS {
+    open_with(this_app().args(args), &run_dir(), OPEN_LIMIT, "the window did not open")
+}
+
+/// `open` for any command that opens something and may last as long as that does. `failed` says what went wrong.
+pub(crate) fn open_with(cmd: &mut Command, dir: &Path, limit: Duration, failed: &str) -> Result<()> {
+    let mut mode = Watched::start(cmd, Stdio::null(), dir)?;
+    let end = Instant::now() + limit;
+    while end.checked_duration_since(Instant::now()).is_some() {
         if let Some(status) = mode.child.try_wait()? {
             if !status.success() {
-                return Err(mode.failure("the window did not open"));
+                return Err(mode.failure(failed));
             }
             break;
         }
@@ -150,7 +177,7 @@ pub fn warn(title: &str, body: &str) {
     launch(this_app().args(["notify", "--warning", "--title", title]).env(NOTIFY_BODY_ENV, body));
 }
 
-fn nanos() -> u128 {
+pub(crate) fn nanos() -> u128 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default()
 }
 
@@ -213,7 +240,7 @@ fn serve_from(kind: &str, path: &Path) -> Result<()> {
             return Err(Error::Other("the clipboard was not set: another copy has not finished".into()));
         }
     }
-    let mut helper = Watched::start(this_app().args(["clipboard-serve", kind]).arg(path), Stdio::piped())?;
+    let mut helper = Watched::start(this_app().args(["clipboard-serve", kind]).arg(path), Stdio::piped(), &run_dir())?;
     let (tx, rx) = std::sync::mpsc::channel();
     if let Some(out) = helper.child.stdout.take() {
         // A thread that cannot start takes `tx` with it, so the copy fails below instead of panicking here.
@@ -532,6 +559,20 @@ mod tests {
         assert_eq!(installed_path(replaced), expected);
         let current = PathBuf::from("/opt/shot craft/shotcraft");
         assert_eq!(installed_path(current.clone()), current);
+    }
+
+    #[test]
+    fn an_appimage_starts_its_file_not_the_unpacked_folder() {
+        let start = |exe: &str, appdir: Option<&str>, appimage: Option<&str>| {
+            let (program, unpack) = start_command(exe.into(), appdir.map(PathBuf::from), appimage.map(PathBuf::from));
+            (program.to_string_lossy().into_owned(), unpack)
+        };
+        let image = Some("/home/me/ShotCraft.AppImage");
+        assert_eq!(start("/tmp/.mount_Sho/usr/bin/shotcraft", Some("/tmp/.mount_Sho"), image), ("/home/me/ShotCraft.AppImage".into(), false));
+        let unpacked = "/tmp/appimage_extracted_0a1b";
+        assert_eq!(start(&format!("{unpacked}/usr/bin/shotcraft"), Some(unpacked), image), ("/home/me/ShotCraft.AppImage".into(), true));
+        assert_eq!(start("/usr/bin/shotcraft", None, None), ("/usr/bin/shotcraft".into(), false));
+        assert_eq!(start("/usr/bin/shotcraft", Some("/tmp/.mount_Ter"), Some("/home/me/Terminal.AppImage")), ("/usr/bin/shotcraft".into(), false));
     }
 
     #[test]

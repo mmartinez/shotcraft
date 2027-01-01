@@ -4649,6 +4649,8 @@ version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
+ "foldhash 0.2.0",
+ "indexmap",
  "itoa",
  "memchr",
  "serde",
@@ -4742,6 +4744,7 @@ dependencies = [
  "arboard",
  "auto-launch",
  "aws-lc-rs",
+ "base64",
  "chrono",
  "dirs 7.0.0",
  "emath",
@@ -4756,6 +4759,7 @@ dependencies = [
  "serde_json",
  "shotcraft-doc",
  "thiserror 2.0.27",
+ "toml_edit",
  "ureq",
  "windows-registry",
  "wl-clipboard-rs",
@@ -5269,6 +5273,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 
