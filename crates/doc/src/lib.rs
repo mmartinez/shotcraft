@@ -45,6 +45,11 @@ pub fn write_atomic_all<P: AsRef<Path>, B: AsRef<[u8]>>(files: &[(P, B)]) -> std
         let tmp = path.with_file_name(format!(".{name}.{}-{nanos}.tmp", std::process::id()));
         let mut file = std::fs::File::options().write(true).create_new(true).open(&tmp)?;
         temps.push((tmp, path));
+        // A file that only its owner may read stays that way.
+        #[cfg(unix)]
+        if let Ok(old) = std::fs::metadata(path) {
+            file.set_permissions(old.permissions())?;
+        }
         file.write_all(bytes.as_ref())?;
         file.sync_all()
     });
@@ -89,6 +94,18 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_file_stays_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("shotcraft-private-file-{}", std::process::id()));
+        std::fs::write(&path, b"old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        write_atomic(&path, b"new").unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        std::fs::remove_file(&path).ok();
     }
 
     #[test]
