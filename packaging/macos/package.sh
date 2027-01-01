@@ -39,6 +39,11 @@ lipo -create -output "$APP/Contents/MacOS/ShotCraft" \
   "$CARGO_TARGET_DIR/${TARGETS[0]}/release/shotcraft" "$CARGO_TARGET_DIR/${TARGETS[1]}/release/shotcraft"
 # One at a time: the lipo of Xcode 27.3 rejects several.
 for arch in arm64 x86_64; do lipo "$APP/Contents/MacOS/ShotCraft" -verify_arch "$arch"; done
+# macOS 11 has no ScreenCaptureKit, so the app must start without it (see apps/shotcraft/build.rs).
+if otool -arch all -l "$APP/Contents/MacOS/ShotCraft" | grep -A2 "cmd LC_LOAD_DYLIB$" | grep ScreenCaptureKit; then
+  echo "ShotCraft would not start on macOS 11" >&2
+  exit 1
+fi
 # The icon set from the hicolor PNGs; iconutil leaves out the sizes that have no file.
 ICONSET="$WORK/ShotCraft.iconset"
 mkdir -p "$ICONSET"
