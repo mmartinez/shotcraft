@@ -4759,6 +4759,7 @@ dependencies = [
  "serde_json",
  "shotcraft-doc",
  "thiserror 2.0.27",
+ "toml_edit",
  "ureq",
  "windows-registry",
  "wl-clipboard-rs",
@@ -5271,6 +5272,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 
