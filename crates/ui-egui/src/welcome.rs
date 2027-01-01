@@ -141,12 +141,12 @@ pub fn run() -> anyhow::Result<()> {
     while show(first, again, folder.clone(), shot)? {
         platform::let_window_go();
         let known = captures();
-        share::run(["capture-area"]);
+        let process = share::run(["capture-area"]);
         // The first time, the window comes back and says that it worked.
         if !first || !is_current() {
             break;
         }
-        (again, shot) = (true, new_capture(&known));
+        (again, shot) = (true, process.and_then(|process| new_capture(&known, |entry| entry.is_from(process))));
     }
     Ok(())
 }
@@ -209,8 +209,8 @@ fn captures() -> HashSet<String> {
 }
 
 /// A capture that is not among the `known` ones.
-fn new_capture(known: &HashSet<String>) -> Option<ColorImage> {
-    history::list().iter().filter(|entry| !known.contains(&entry.id)).find_map(|entry| small(&entry.id))
+fn new_capture(known: &HashSet<String>, wanted: impl Fn(&history::Entry) -> bool) -> Option<ColorImage> {
+    history::list().iter().filter(|entry| !known.contains(&entry.id) && wanted(entry)).find_map(|entry| small(&entry.id))
 }
 
 /// A capture, small enough for the window.
@@ -241,7 +241,7 @@ fn watch(ctx: egui::Context, allowed: &Arc<AtomicBool>, replaced: Arc<AtomicBool
                 allowed.store(access, Ordering::Relaxed);
             }
             if let Some((first, known)) = &shot
-                && let Some(picture) = new_capture(known)
+                && let Some(picture) = new_capture(known, |_| true)
             {
                 *first.lock().unwrap_or_else(PoisonError::into_inner) = Some(picture);
                 shot = None;
@@ -1095,11 +1095,13 @@ mod tests {
         let add = |red| history::add(&Doc::new(RgbaImage::from_pixel(900, 500, Rgba([red, 30, 30, 255]))), "test").unwrap().id;
         add(0);
         let known = captures();
-        assert!(window.shows(READY) && new_capture(&known).is_none(), "one from before proves nothing");
+        let me = std::process::id();
+        assert!(window.shows(READY) && new_capture(&known, |_| true).is_none(), "one from before proves nothing");
         let id = add(200);
         // One that is still being saved, or never was.
         std::fs::create_dir(shotcraft_engine::config::history_dir().join("99991231-235959-999-1")).unwrap();
-        let picture = new_capture(&known).unwrap();
+        assert!(new_capture(&known, |entry| entry.is_from(me + 1)).is_none(), "another process has made it");
+        let picture = new_capture(&known, |entry| entry.is_from(me)).unwrap();
         assert_eq!((picture.resolution(), picture.pixels()[0]), ([840, 467], Color32::from_rgb(200, 30, 30)), "{id}");
         *window.app.shot.lock().unwrap() = Some(picture);
         for _ in 0..2 {

@@ -25,6 +25,13 @@ pub struct Entry {
     pub height: u32,
 }
 
+impl Entry {
+    /// Whether the process with this id has made the capture.
+    pub fn is_from(&self, process: u32) -> bool {
+        self.id.split('-').nth(2) == Some(&process_part(process))
+    }
+}
+
 /// A history id returned by a capture or by `list_captures`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(try_from = "String")]
@@ -74,7 +81,11 @@ pub fn project_path(id: &str) -> PathBuf {
 
 fn new_id() -> String {
     let now = chrono::Local::now();
-    format!("{}-{:05}", now.format("%Y%m%d-%H%M%S%3f"), std::process::id() % 100_000)
+    format!("{}-{}", now.format("%Y%m%d-%H%M%S%3f"), process_part(std::process::id()))
+}
+
+fn process_part(process: u32) -> String {
+    format!("{:05}", process % 100_000)
 }
 
 /// Store a new capture and return its entry.
@@ -205,6 +216,15 @@ mod tests {
             assert!(matches!(delete(bad), Err(Error::InvalidHistoryId(_))), "delete accepted {bad:?}");
         }
         assert_eq!(HistoryId::parse("20261017-101502117-04211").unwrap().as_str(), "20261017-101502117-04211");
+    }
+
+    #[test]
+    fn an_id_names_the_process_that_made_the_capture() {
+        let entry = |id: &str| Entry { id: id.into(), created: 0, kind: String::new(), width: 1, height: 1 };
+        let (own, me) = (entry(&new_id()), std::process::id());
+        assert!(own.is_from(me) && !own.is_from(me + 1));
+        let second = entry("20270101-120000123-00042-2");
+        assert!(second.is_from(100_042) && !second.is_from(2), "the second of two captures in one millisecond");
     }
 
     /// Runs itself again with its own home and a cap on the size of every file, which stands in for a full disk.
