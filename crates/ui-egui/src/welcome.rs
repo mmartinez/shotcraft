@@ -74,8 +74,6 @@ struct Welcome {
     folder: Option<PathBuf>,
     login: StartAtLogin,
     agents: Rc<RefCell<AgentList>>,
-    /// The first page has said that the agents are connected.
-    told: bool,
     try_it: Rc<Cell<bool>>,
     /// The first screenshot, once there is one.
     shot: Arc<Mutex<Option<ColorImage>>>,
@@ -202,7 +200,6 @@ fn show(first: bool, again: bool, folder: Option<PathBuf>, shot: Option<ColorIma
             folder,
             login: StartAtLogin::new(login),
             agents,
-            told: false,
             try_it: app_try_it,
             shot,
             pictures: HashMap::new(),
@@ -593,7 +590,9 @@ impl Welcome {
         };
         heading(ui, "Allow ShotCraft to take screenshots", text);
         let agents = if self.first { self.agents.borrow_mut().together(ui.ctx()) } else { None };
-        self.told |= agents.as_ref().is_some_and(|agents| agents.state == AgentState::Connected);
+        if agents.as_ref().is_some_and(|agents| agents.state == AgentState::Connected) {
+            self.agents.borrow_mut().tell();
+        }
         let time = ui.style().animation_time * COMING_IN;
         let second = ui.ctx().animate_bool_with_time(ui.scope_id().with("agents"), agents.is_some(), time);
         cards(ui, easing::cubic_out(second), |ui, card| {
@@ -762,9 +761,7 @@ impl Welcome {
         heading(ui, title, text);
         wayland_banner(ui);
         let agents = self.agents.borrow_mut().together(ui.ctx());
-        // With another one to connect, there is something new to tell.
-        self.told &= agents.as_ref().is_none_or(|agents| agents.state == AgentState::Connected);
-        let agents = agents.filter(|agents| agents.state != AgentState::Connected || agents.new && !self.told);
+        let agents = agents.filter(|agents| agents.state != AgentState::Connected || agents.untold);
         group(ui, "", |rows| {
             if !on_wayland() {
                 for (name, binding, keys) in shortcuts {
@@ -956,7 +953,6 @@ mod tests {
             folder: None,
             login: StartAtLogin::new(std::thread::spawn(|| None)),
             agents: Rc::default(),
-            told: false,
             try_it: Rc::default(),
             shot: Arc::default(),
             pictures: HashMap::new(),

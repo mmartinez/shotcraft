@@ -44,6 +44,8 @@ struct Row {
     problem: Option<String>,
     /// What the user has to do after connecting.
     next: Option<&'static str>,
+    /// The user has read that on another page.
+    told: bool,
 }
 
 /// All agents at once, for a window that connects them in one step.
@@ -54,6 +56,8 @@ pub(crate) struct Together {
     pub state: State,
     /// Some have been connected from this window, and need a new session.
     pub new: bool,
+    /// The user does not know this yet of all of them.
+    pub untold: bool,
     /// Cursor waits for the user's answer.
     pub asks: bool,
 }
@@ -90,6 +94,7 @@ impl Together {
             names: if others.is_empty() { (*last).to_owned() } else { format!("{} and {last}", others.join(", ")) },
             state,
             new: any(|row| row.next.is_some() && !row.is_free()),
+            untold: any(|row| row.next.is_some() && !row.is_free() && !row.told),
             asks: any(|row| row.next.is_some() && row.is_free()),
         })
     }
@@ -108,7 +113,7 @@ enum Click {
 
 impl Row {
     fn new(agent: Agent) -> Self {
-        Self { agent, now: Ok(Connection::None), work: None, changed: false, problem: None, next: None }
+        Self { agent, now: Ok(Connection::None), work: None, changed: false, problem: None, next: None, told: false }
     }
 
     /// Not connected, in no form.
@@ -126,7 +131,7 @@ impl Row {
                 Err(e) => (agents.connection(agent), Some(e)),
             }
         };
-        (self.problem, self.next, self.changed) = (None, None, true);
+        (self.problem, self.next, self.changed, self.told) = (None, None, true, false);
         self.work = Some((change, std::thread::spawn(work)));
     }
 
@@ -248,6 +253,11 @@ impl AgentList {
     pub(crate) fn together(&mut self, ctx: &egui::Context) -> Option<Together> {
         self.follow(ctx);
         Together::of(self.rows.as_ref()?)
+    }
+
+    /// The user has read what comes next for all that are connected.
+    pub(crate) fn tell(&mut self) {
+        self.rows.iter_mut().flatten().for_each(|row| row.told = true);
     }
 
     /// Connects every agent that does not have ShotCraft yet, in whatever form.
@@ -522,7 +532,7 @@ esac
         let connected = |agent| Row { next: Some("Start a new session"), ..row(agent, Ok(Connection::ThisCopy)) };
         let asks = || Row { next: Some("Cursor asks"), ..Row::new(Agent::Cursor) };
         let failed = |agent| Row { problem: Some("the disk is full".into()), ..Row::new(agent) };
-        let together = |names: &str, state, new, asks| Some(Together { names: names.into(), state, new, asks });
+        let together = |names: &str, state, new, asks| Some(Together { names: names.into(), state, new, untold: new, asks });
 
         assert_eq!(Together::of(&[]), None);
         assert_eq!(Together::of(&[row(Agent::Codex, off())]), None, "the user has turned it off");
@@ -540,6 +550,22 @@ esac
             together("Claude Code, Codex and Cursor", State::Ready, true, false)
         );
         assert_eq!(Together::of(&[row(Agent::ClaudeCode, Ok(Connection::ThisCopy))]), together("Claude Code", State::Connected, false, false));
+    }
+
+    #[test]
+    fn what_comes_next_is_told_once_for_each_connection() {
+        let connected = |agent| Row { now: Ok(Connection::ThisCopy), next: Some("Start a new session"), ..Row::new(agent) };
+        let mut list = AgentList { rows: Some(vec![connected(Agent::ClaudeCode)]), ..AgentList::default() };
+        let untold = |list: &AgentList| Together::of(list.rows.as_ref().unwrap()).unwrap().untold;
+        assert!(untold(&list));
+        list.tell();
+        let rows = list.rows.as_mut().unwrap();
+        rows.push(Row::new(Agent::Codex));
+        assert_eq!(Together::of(rows).unwrap().state, State::Ready);
+        rows.pop();
+        assert!(!untold(&list), "one that came and went changes nothing");
+        list.rows.as_mut().unwrap().push(connected(Agent::Codex));
+        assert!(untold(&list), "another one is connected");
     }
 
     #[test]
