@@ -144,6 +144,53 @@ pub fn changed_system_shortcuts() -> Vec<SystemShortcut> {
     Vec::new()
 }
 
+/// The folder for the Mac's own screenshots, if the user has chosen one.
+#[cfg(all(target_os = "macos", not(test)))]
+pub fn screenshot_folder() -> Option<std::path::PathBuf> {
+    use objc2_foundation::{NSString, NSUserDefaults, ns_string};
+
+    let settings = NSUserDefaults::standardUserDefaults().persistentDomainForName(ns_string!("com.apple.screencapture"))?;
+    let folder = settings.objectForKey(ns_string!("location"))?.downcast::<NSString>().ok()?;
+    let folder = std::path::PathBuf::from(folder.stringByExpandingTildeInPath().to_string());
+    folder.is_dir().then_some(folder)
+}
+
+#[cfg(not(all(target_os = "macos", not(test))))]
+pub fn screenshot_folder() -> Option<std::path::PathBuf> {
+    None
+}
+
+/// Wait until the window that has just closed is gone from the screen, or it ends up in the next capture.
+#[cfg(target_os = "macos")]
+pub fn let_window_go() {
+    use objc2_foundation::{NSDate, NSRunLoop};
+    // macOS fades it out within 0.3 s, but only while the app handles its events. Without them it stays halfway.
+    NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.5));
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn let_window_go() {
+    std::thread::sleep(std::time::Duration::from_millis(250));
+}
+
+/// Whether the user has asked the system for less movement.
+#[cfg(target_os = "macos")]
+pub fn reduce_motion() -> bool {
+    objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
+#[cfg(windows)]
+pub fn reduce_motion() -> bool {
+    // "Animation effects" in the accessibility settings is the 34th of these flags (SPI_GETCLIENTAREAANIMATION).
+    let flags = windows_registry::CURRENT_USER.open(r"Control Panel\Desktop").and_then(|key| key.get_value("UserPreferencesMask"));
+    flags.is_ok_and(|flags| flags.get(4).is_some_and(|flags| flags & 0b10 == 0))
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+pub fn reduce_motion() -> bool {
+    false
+}
+
 /// Keep the windows out of the Dock (macOS), like the tray daemon. The app bundle says the same in its
 /// Info.plist, but a bare binary has none.
 #[cfg(target_os = "macos")]

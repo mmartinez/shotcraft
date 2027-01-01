@@ -12,6 +12,7 @@ Files downloaded at runtime are not redistributed; their row names the license t
 |---|---|---|---|---|
 | `crates/doc/assets/fonts/Inter-400.ttf`, `Inter-500.ttf`, `Inter-700.ttf` | Inter 4.x, Regular, Medium and Bold (UI and annotation text) | The Inter Project Authors (Rasmus Andersson) | <https://github.com/rsms/inter> | SIL OFL 1.1, [`crates/doc/assets/fonts/OFL.txt`](crates/doc/assets/fonts/OFL.txt) |
 | `assets/app-icon/shotcraft.svg` and the PNGs generated from it | ShotCraft app icon | The ShotCraft contributors | This repository | MIT OR Apache-2.0 |
+| `assets/welcome/*.svg` and the PNGs generated from them | Pictures of the first start | The ShotCraft contributors | This repository | MIT OR Apache-2.0 |
 
 ## Compiled in through dependencies
 

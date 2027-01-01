@@ -64,7 +64,7 @@ pub fn run() -> anyhow::Result<()> {
         // The user has opened ShotCraft again, perhaps because nothing shows that it is running.
         return welcome::run();
     }
-    welcome::tell("", false); // What the last one has told does not count any more.
+    welcome::tell([]); // What the last one has told does not count any more.
     #[allow(unused_mut)]
     let mut builder = EventLoop::<UserEvent>::with_user_event();
     #[cfg(target_os = "macos")]
@@ -153,9 +153,7 @@ impl Daemon {
     }
 
     fn apply_hotkeys(&mut self, settings: &Settings) {
-        let Some(manager) = &self.manager else {
-            return welcome::tell(&settings.hotkeys.capture_area, false);
-        };
+        let Some(manager) = &self.manager else { return self.tell(settings) };
         let _ = manager.unregister_all(&self.registered);
         self.registered.clear();
         self.hotkey_cmds.clear();
@@ -178,7 +176,13 @@ impl Daemon {
         if !failed.is_empty() {
             share::warn("Some shortcuts are unavailable", &failed.join(", "));
         }
-        welcome::tell(&settings.hotkeys.capture_area, self.hotkey_cmds.values().any(|cmd| *cmd == "capture-area"));
+        self.tell(settings);
+    }
+
+    /// Tell the welcome window which shortcuts work.
+    fn tell(&self, settings: &Settings) {
+        let all = settings.hotkeys.entries();
+        welcome::tell(all.iter().map(|(cmd, keys)| (*cmd, keys.as_str(), self.hotkey_cmds.values().any(|has| has == cmd))));
     }
 
     fn reload_if_changed(&mut self) {
@@ -266,10 +270,10 @@ mod tests {
         std::fs::create_dir_all(run_dir()).unwrap();
         let settings = Settings::default();
         let keys = &settings.hotkeys.capture_area;
-        welcome::tell("", false);
-        assert_eq!(welcome::registered(keys), None);
+        welcome::tell([]);
+        assert_eq!(welcome::registered("capture-area", keys), None);
         // The system has refused the hotkey manager.
         Daemon::new(File::create(run_dir().join("daemon.lock")).unwrap()).apply_hotkeys(&settings);
-        assert_eq!(welcome::registered(keys), Some(false));
+        assert_eq!(welcome::registered("capture-area", keys), Some(false));
     }
 }
