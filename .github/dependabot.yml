@@ -25,3 +25,5 @@ updates:
     ignore:
       # The engine hands rten models to ocrs, so rten must stay on the version ocrs is built against; bump them together.
       - dependency-name: rten
+      # egui brings skrifa too, so another version would be in the app twice; bump them together.
+      - dependency-name: skrifa
