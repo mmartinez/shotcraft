@@ -254,7 +254,7 @@ impl Agents {
         let secret = may_have_secrets(&old);
         // Other users can see a command line, so an entry with secrets has to come back through a pipe. Claude Code
         // before 2.1.327 does not read one.
-        if secret && !self.run(agent, ["mcp", "add-json", "--help"], LOOK_LIMIT)?.out.contains("stdin") {
+        if secret && !checked(agent, self.run(agent, ["mcp", "add-json", "--help"], LOOK_LIMIT)?)?.out.contains("stdin") {
             return Err(Problem::TooOld(agent).into());
         }
         let Err(why) = self.remove(agent).and_then(|_| self.add(agent, entry)) else { return Ok(Connection::ThisCopy) };
@@ -524,13 +524,13 @@ fn finish(command: &mut Command, input: &str, dir: &Path, limit: Duration) -> st
 /// How the program ended, or `None` if it still runs after `limit`.
 fn wait(child: &mut Child, limit: Duration) -> std::io::Result<Option<ExitStatus>> {
     let end = Instant::now() + limit;
-    loop {
-        let status = child.try_wait()?;
-        if status.is_some() || Instant::now() >= end {
-            return Ok(status);
+    while end.checked_duration_since(Instant::now()).is_some() {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+    child.try_wait()
 }
 
 /// On Unix, in a process group of its own, so that `end_all` can end it with everything it has started. On Windows,
@@ -598,7 +598,7 @@ mod tests {
         add_json: [
             "[ \"$3\" = --help ] && { echo 'or - to read it from stdin'; exit; }
             [ \"$6\" = - ] && old=$(cat) || old=$6; printf '{\"mcpServers\": {\"shotcraft\": %s}}' \"$old\" > \"$CLAUDE_CONFIG_DIR/.claude.json\"",
-            "if \"%third%\"==\"--help\" echo or - to read it from stdin& exit /b
+            "if \"%third%\"==\"--help\" (echo or - to read it from stdin& exit /b)
             (echo {\"mcpServers\": {\"shotcraft\": & findstr \"^\" & echo }})>\"%CLAUDE_CONFIG_DIR%\\.claude.json\"",
         ],
         add: ["cp \"$here/new\" \"$CLAUDE_CONFIG_DIR/.claude.json\"", "copy /y \"%here%new\" \"%CLAUDE_CONFIG_DIR%\\.claude.json\" >nul"],
@@ -653,9 +653,11 @@ mod tests {
             }
             let case = format!("add) {} ;;\nadd-json) {} ;;\nremove) {} ;;\nget) {} ;;", add[0], add_json[0], remove[0], get[0]);
             let script = format!(
-                "#!/bin/sh\nexport here=\"${{0%/*}}\"\nfor arg; do echo \"$arg\"; done >> \"$here/args\"\necho >> \"$here/args\"\ncase \"$2\" in\n{case}\nesac\n"
+                "#!/bin/sh\n[ $# = 0 ] && exit\nexport here=\"${{0%/*}}\"\nfor arg; do echo \"$arg\"; done >> \"$here/args\"\necho >> \"$here/args\"\ncase \"$2\" in\n{case}\nesac\n"
             );
             executable(&folder.join(name), &script);
+            // macOS checks a new program the first time it runs, which can take as long as the limit of a test.
+            assert!(Command::new(folder.join(name)).status().unwrap().success());
         }
 
         /// The commands since the last time, each with its arguments.
@@ -802,7 +804,7 @@ mod tests {
     #[test]
     fn a_command_that_hangs_ends_with_all_it_started() {
         let mut computer = Computer::new("hangs");
-        computer.agents.limit = Duration::from_secs(1);
+        computer.agents.limit = Duration::from_secs(2);
         computer.install("bin", "claude", StandIn { add: HANG, ..CLAUDE });
         let start = Instant::now();
         assert!(matches!(problem(computer.agents.connect(Agent::ClaudeCode)), Problem::Timeout { .. }));
@@ -857,7 +859,7 @@ mod tests {
         computer.install("bin", "claude", StandIn { remove: FAIL, ..CLAUDE });
         assert!(matches!(problem(computer.agents.connect(Agent::ClaudeCode)), Problem::Refused { .. }));
         assert_eq!(list(&computer), old);
-        assert!(computer.commands().iter().all(|command| command[1] != "add"), "it never went");
+        assert_eq!(computer.commands().iter().map(|command| command[1].clone()).collect::<Vec<_>>(), ["add-json", "remove"], "asked, but it never went");
 
         computer.install("bin", "claude", StandIn { add: FAIL, add_json: FAIL_TO_RESTORE, ..CLAUDE });
         let lost = problem(computer.agents.connect(Agent::ClaudeCode));
@@ -866,7 +868,7 @@ mod tests {
         assert!(computer.commands().iter().flatten().all(|arg| !arg.contains("KEY")), "others can see a command line");
 
         computer.claude_has(&old);
-        computer.agents.limit = Duration::from_secs(1);
+        computer.agents.limit = Duration::from_secs(2);
         computer.install("bin", "claude", StandIn { add: HANG, ..CLAUDE });
         assert!(matches!(problem(computer.agents.connect(Agent::ClaudeCode)), Problem::Timeout { .. }));
         assert_eq!(list(&computer), old);
@@ -876,7 +878,7 @@ mod tests {
     fn a_change_that_is_saved_too_late_still_counts() {
         let mut computer = Computer::new("late");
         computer.claude_has(&json!({"command": "/old/shotcraft", "args": ["mcp"]}));
-        computer.agents.limit = Duration::from_secs(1);
+        computer.agents.limit = Duration::from_secs(2);
         computer.next(json!({"mcpServers": {"shotcraft": computer.ours()}}));
         let saves_and_hangs = [
             "cp \"$here/new\" \"$CLAUDE_CONFIG_DIR/.claude.json\"; sleep 60",
@@ -892,7 +894,8 @@ mod tests {
         let computer = Computer::new("old claude");
         let old = json!({"type": "stdio", "command": "/old/shotcraft", "args": ["mcp"], "env": {}});
         computer.claude_has(&old);
-        let add_json = ["[ \"$6\" != - ] && printf '{\"mcpServers\": {\"shotcraft\": %s}}' \"$6\" > \"$CLAUDE_CONFIG_DIR/.claude.json\"", ""];
+        let add_json =
+            ["[ \"$3\" = --help ] && exit; [ \"$6\" != - ] && printf '{\"mcpServers\": {\"shotcraft\": %s}}' \"$6\" > \"$CLAUDE_CONFIG_DIR/.claude.json\"", ""];
         computer.install("bin", "claude", StandIn { add: FAIL, add_json, ..CLAUDE });
         assert!(matches!(problem(computer.agents.connect(Agent::ClaudeCode)), Problem::Refused { .. }));
         assert_eq!(read_list(&computer.agents.claude_list()).unwrap()["mcpServers"]["shotcraft"], old);
