@@ -1,6 +1,7 @@
 //! Connects ShotCraft to the agents on this computer, so that they start `shotcraft mcp`. Every agent keeps a list of
 //! such servers. Claude Code and Codex change theirs with a command, because their running sessions write the same
-//! files. Cursor has a link for it and asks the user itself.
+//! files. Only an entry that Codex already has is changed in the file itself, or it would lose the user's settings.
+//! Cursor has a link for it and asks the user itself.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -229,12 +230,9 @@ impl Agents {
                 self.saved(agent, Connection::ThisCopy)
             }
             (_, Connection::None) => self.add(agent, &entry),
-            // Both replace the whole entry, with everything the user has added to it.
+            (Agent::Codex, _) => self.replace_in_codex(&entry),
             (Agent::ClaudeCode, _) if has_more(&old) => Err(Problem::OwnSettings { agent, path: self.claude_list() }.into()),
-            (Agent::Codex, _) if has_more(&old) || has_more(&old["transport"]) => Err(Problem::OwnSettings { agent, path: self.codex_list() }.into()),
             (Agent::ClaudeCode, _) => self.replace_in_claude_code(&old, &entry),
-            // Codex replaces an entry of the same name.
-            (Agent::Codex, _) => self.add(agent, &entry),
         }
     }
 
@@ -259,6 +257,23 @@ impl Agents {
             Agent::Cursor => change_list(&self.cursor_list(), |servers| drop(servers.shift_remove(NAME)))?,
         }
         self.saved(agent, Connection::None)
+    }
+
+    /// `codex mcp add` would drop everything else the entry has. `codex mcp get` does not even show all of it, such as the
+    /// tools that may run without asking.
+    fn replace_in_codex(&self, entry: &Value) -> Result<Connection> {
+        let (agent, path) = (Agent::Codex, self.codex_list());
+        let unreadable = |e: std::io::Error| Problem::Unreadable { path: path.clone(), reason: e.to_string() };
+        // The file can be a link to one the user keeps elsewhere.
+        let file = std::fs::canonicalize(&path).map_err(unreadable)?;
+        let old = std::fs::read_to_string(&file).map_err(unreadable)?;
+        let Some(new) = put_in_toml(&old, entry) else { return Err(Problem::OwnSettings { agent, path }.into()) };
+        doc::write_atomic(&file, new.as_bytes())?;
+        let saved = self.saved(agent, Connection::ThisCopy);
+        if saved.is_err() {
+            doc::write_atomic(&file, old.as_bytes())?;
+        }
+        saved
     }
 
     /// Claude Code refuses to add a name twice, so the old entry has to go first. It comes back if this one cannot be added.
@@ -487,11 +502,34 @@ fn put(servers: &mut Map<String, Value>, entry: &Value) {
     }
 }
 
-/// Whether the user has added something to an entry, such as variables or a time limit.
+/// `put` for Codex's file, which also turns the entry on. `None` if the entry does not have a line for each setting, as
+/// Codex writes it.
+fn put_in_toml(toml: &str, entry: &Value) -> Option<String> {
+    let table = format!("[mcp_servers.{NAME}]");
+    let (mut new, mut inside, mut found) = (String::new(), false, false);
+    for line in toml.split_inclusive('\n') {
+        let text = line.trim();
+        if text.starts_with('[') {
+            inside = text == table;
+        }
+        match text.split_once('=').map(|(key, value)| (key.trim(), value.trim())).filter(|_| inside) {
+            Some(("command", _)) => {
+                // TOML writes text and lists like JSON.
+                new += &format!("command = {}\nargs = {}\n", entry["command"], entry["args"]);
+                found = true;
+            }
+            Some(("args", value)) if !value.ends_with(']') => return None,
+            Some(("args" | "enabled", _)) => {}
+            _ => new += line,
+        }
+    }
+    found.then_some(new)
+}
+
+/// Whether the user has added something to an entry of Claude Code, such as variables.
 fn has_more(entry: &Value) -> bool {
-    let known = ["name", "enabled", "transport", "type", "command", "args"];
-    let nothing = |value: &Value| matches!(value, Value::Null | Value::Bool(false)) || *value == json!([]) || *value == json!({});
-    !entry.is_null() && !entry.as_object().is_some_and(|entry| entry.iter().all(|(key, value)| known.contains(&key.as_str()) || nothing(value)))
+    let plain = |(key, value): (&String, &Value)| ["type", "command", "args"].contains(&key.as_str()) || *value == json!({});
+    !entry.as_object().is_some_and(|entry| entry.iter().all(plain))
 }
 
 /// What the command has printed, or an error with it if it failed.
@@ -618,9 +656,12 @@ mod tests {
         add_json: NOTHING,
         add: ["cp \"$here/new\" \"$CODEX_HOME/list\"", "copy /y \"%here%new\" \"%CODEX_HOME%\\list\" >nul"],
         remove: ["rm \"$CODEX_HOME/list\"", "del \"%CODEX_HOME%\\list\""],
+        // The new entry, once this copy is in the file.
         get: [
-            "if [ -f \"$CODEX_HOME/list\" ]; then cat \"$CODEX_HOME/list\"; else echo \"Error: No MCP server named 'shotcraft' found.\" >&2; exit 1; fi",
-            "if exist \"%CODEX_HOME%\\list\" (type \"%CODEX_HOME%\\list\") else (echo Error: No MCP server named 'shotcraft' found.>&2& exit /b 1)",
+            "grep -qF 'My Apps' \"$CODEX_HOME/config.toml\" 2>/dev/null && exec cat \"$here/new\"
+            if [ -f \"$CODEX_HOME/list\" ]; then cat \"$CODEX_HOME/list\"; else echo \"Error: No MCP server named 'shotcraft' found.\" >&2; exit 1; fi",
+            "findstr /c:\"My Apps\" \"%CODEX_HOME%\\config.toml\" >nul 2>nul && (type \"%here%new\"& exit /b 0)
+            if exist \"%CODEX_HOME%\\list\" (type \"%CODEX_HOME%\\list\") else (echo Error: No MCP server named 'shotcraft' found.>&2& exit /b 1)",
         ],
     };
 
@@ -683,6 +724,17 @@ mod tests {
 
         fn claude_has(&self, entry: &Value) {
             std::fs::write(self.agents.claude_list(), json!({"mcpServers": {"shotcraft": entry}}).to_string()).unwrap();
+        }
+
+        /// Another copy, turned off, with settings that `codex mcp get` does not show.
+        fn codex_has_another(&self) -> String {
+            let text = "model = \"x\"\n\n[mcp_servers.shotcraft]\ncommand = \"/old/shotcraft\"\nargs = [\"mcp\"]\nenabled = false\nenabled_tools = []\n
+[mcp_servers.shotcraft.tools.capture]\napproval_mode = \"approve\"\n\n[mcp_servers.other]\ncommand = \"/x\"\nenabled = false\n";
+            std::fs::write(self.agents.codex_list(), text).unwrap();
+            let old = json!({"enabled": false, "transport": {"command": "/old/shotcraft", "args": ["mcp"]}});
+            std::fs::write(self.dir.join("codex").join("list"), old.to_string()).unwrap();
+            self.next(json!({"enabled": true, "transport": self.ours()}));
+            text.to_owned()
         }
 
         fn ours(&self) -> Value {
@@ -751,12 +803,9 @@ mod tests {
         assert_eq!(agents.disconnect(Agent::Codex).unwrap(), Connection::None);
         assert_eq!(computer.commands(), [&GET[..], &["mcp", "remove", "shotcraft"][..], &GET[..]]);
 
-        let off = json!({"name": "shotcraft", "enabled": false, "transport": computer.ours()});
-        std::fs::write(computer.dir.join("codex").join("list"), off.to_string()).unwrap();
+        computer.codex_has_another();
         assert_eq!(agents.connection(Agent::Codex).unwrap(), Connection::Off);
         assert_eq!(agents.disconnect(Agent::Codex).unwrap(), Connection::None);
-        std::fs::write(computer.dir.join("codex").join("list"), off.to_string()).unwrap();
-        assert_eq!(agents.connect(Agent::Codex).unwrap(), Connection::ThisCopy, "connecting turns it on again");
     }
 
     #[test]
@@ -777,40 +826,39 @@ mod tests {
         computer.next(json!({"mcpServers": {"shotcraft": computer.ours()}}));
         assert_eq!(agents.connect(Agent::ClaudeCode).unwrap(), Connection::ThisCopy);
         assert_eq!(computer.commands().iter().map(|command| command[1].clone()).collect::<Vec<_>>(), ["remove", "add"]);
-        computer.next(json!({"enabled": true, "transport": computer.ours()}));
+        let text = computer.codex_has_another();
         assert_eq!(agents.connect(Agent::Codex).unwrap(), Connection::ThisCopy);
-        assert!(computer.commands().iter().all(|command| command[1] != "remove"));
+        assert!(computer.commands().iter().all(|command| command[1] == "get"), "its commands would drop the rest of the entry");
+        let path = computer.ours()["command"].to_string();
+        let new = text.replace("\"/old/shotcraft\"", &path).replacen("enabled = false\n", "", 1);
+        assert_eq!(std::fs::read_to_string(agents.codex_list()).unwrap(), new);
     }
 
     #[test]
-    fn an_entry_with_settings_of_its_own_stays() {
+    fn an_entry_that_would_lose_something_stays() {
         let computer = Computer::new("own settings");
         let agents = &computer.agents;
         computer.install("bin", "claude", CLAUDE);
-        computer.install("bin", "codex", CODEX);
-        // The form of Codex 0.180.
-        let codex = |enabled: bool, command: &str, env: Value, limit: Value| {
-            json!({
-                "name": "shotcraft", "enabled": enabled, "disabled_reason": null,
-                "transport": {"type": "stdio", "command": command, "args": ["mcp"], "env": env, "env_vars": [], "cwd": null},
-                "enabled_tools": null, "disabled_tools": null, "startup_timeout_sec": limit, "tool_timeout_sec": null,
-            })
-        };
-        let list = computer.dir.join("codex").join("list");
-        for old in [codex(false, computer.path(), Value::Null, json!(45.0)), codex(true, "/old/shotcraft", json!({"KEY": "b"}), Value::Null)] {
-            std::fs::write(&list, old.to_string()).unwrap();
-            let why = problem(agents.connect(Agent::Codex));
-            assert!(matches!(&why, Problem::OwnSettings { path, .. } if path.ends_with("codex/config.toml")), "{why:?}");
-        }
         computer.claude_has(&json!({"command": "/old/shotcraft", "args": ["mcp"], "env": {"KEY": "b"}}));
         let why = problem(agents.connect(Agent::ClaudeCode));
         assert!(matches!(&why, Problem::OwnSettings { path, .. } if *path == agents.claude_list()), "{why:?}");
-        assert!(computer.commands().iter().all(|command| command[1] == "get"), "both lists stay as they are");
-
-        std::fs::write(&list, codex(false, computer.path(), Value::Null, Value::Null).to_string()).unwrap();
-        computer.next(codex(true, computer.path(), Value::Null, Value::Null));
-        assert_eq!(agents.connect(Agent::Codex).unwrap(), Connection::ThisCopy, "there is nothing to lose");
+        assert!(computer.commands().is_empty());
         assert!(has_more(&json!({"command": "/x", "headersHelper": "y"})) && has_more(&json!("x")));
+
+        computer.install("bin", "codex", CODEX);
+        computer.codex_has_another();
+        let entry = "command = \"/old/shotcraft\"\n";
+        for text in [format!("[mcp_servers]\nshotcraft = {{ {} }}\n", entry.trim()), format!("[mcp_servers.shotcraft]\n{entry}args = [\n  \"mcp\",\n]\n")] {
+            std::fs::write(agents.codex_list(), &text).unwrap();
+            let why = problem(agents.connect(Agent::Codex));
+            assert!(matches!(&why, Problem::OwnSettings { path, .. } if *path == agents.codex_list()), "{why:?}");
+            assert_eq!(std::fs::read_to_string(agents.codex_list()).unwrap(), text);
+        }
+        // Codex cannot read what ShotCraft has written.
+        let text = computer.codex_has_another();
+        computer.next(json!({"enabled": true, "transport": {"command": "/old/shotcraft", "args": ["mcp"]}}));
+        assert!(matches!(problem(agents.connect(Agent::Codex)), Problem::NotSaved(Agent::Codex)));
+        assert_eq!(std::fs::read_to_string(agents.codex_list()).unwrap(), text);
     }
 
     #[test]
