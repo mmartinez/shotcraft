@@ -520,6 +520,19 @@ mod tests {
     }
 
     #[test]
+    fn run_waits_until_the_mode_has_ended() {
+        // This runs itself again. The name of the file to write goes along as a second test to look for.
+        const FILE: &str = "shotcraft-run-";
+        if let Some(file) = std::env::args().find(|arg| arg.contains(FILE)) {
+            std::thread::sleep(Duration::from_millis(100));
+            return std::fs::write(file, "").unwrap();
+        }
+        let file = std::env::temp_dir().join(format!("{FILE}{}", std::process::id()));
+        run([std::ffi::OsStr::new("--exact"), "share::tests::run_waits_until_the_mode_has_ended".as_ref(), file.as_os_str()]);
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
     #[cfg(target_os = "linux")]
     fn wayland_copies_only_offer_what_the_type_promises() {
         let img = RgbaImage::new(2, 2);

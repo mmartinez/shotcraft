@@ -168,7 +168,14 @@ pub fn reduce_motion() -> bool {
     objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+pub fn reduce_motion() -> bool {
+    // "Animation effects" in the accessibility settings is the 34th of these flags (SPI_GETCLIENTAREAANIMATION).
+    let flags = windows_registry::CURRENT_USER.open(r"Control Panel\Desktop").and_then(|key| key.get_value("UserPreferencesMask"));
+    flags.is_ok_and(|flags| flags.get(4).is_some_and(|flags| flags & 0b10 == 0))
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn reduce_motion() -> bool {
     false
 }
