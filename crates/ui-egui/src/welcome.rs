@@ -2,7 +2,7 @@
 //! The daemon opens this on the first start, whenever macOS does not let ShotCraft record the screen, and when the user
 //! opens ShotCraft although it is running.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::mem::Discriminant;
 use std::path::PathBuf;
@@ -23,12 +23,15 @@ use shotcraft_engine::config::{Hotkeys, Settings, State, run_dir};
 use shotcraft_engine::doc::fonts;
 use shotcraft_engine::{capture, history, share};
 
+use crate::agents_view::{AgentList, State as AgentState, Together};
 use crate::mac_keys::{self, Blocked, MacUse};
-use crate::settings_view::{StartAtLogin, boxed, group, key_label, medium, on_wayland, wayland_banner};
+use crate::settings_view::{self, StartAtLogin, boxed, group, key_label, medium, on_wayland, wayland_banner};
 use crate::{platform, theme};
 
 const SIZE: Vec2 = vec2(560.0, 600.0);
 const MARGIN: Margin = Margin { left: 40, right: 40, top: 34, bottom: 28 };
+/// How long a card takes to come in, compared with egui's own animations.
+const COMING_IN: f32 = 3.0;
 /// What a page needs. On a display too small for the window, it scrolls.
 const PAGE_HEIGHT: f32 = 530.0;
 const BUTTONS: f32 = 36.0;
@@ -54,6 +57,8 @@ struct Welcome {
     settings: Settings,
     settings_modified: Option<SystemTime>,
     allowed: Arc<AtomicBool>,
+    /// This is the first start, also in a window that comes back.
+    first: bool,
     /// The user has been through the first start, so ShotCraft had the permission and the keys are chosen.
     welcomed: bool,
     /// The user has gone on from the first page.
@@ -65,6 +70,7 @@ struct Welcome {
     /// Where the Mac's own tool saves screenshots, on the first start.
     folder: Option<PathBuf>,
     login: StartAtLogin,
+    agents: Rc<RefCell<AgentList>>,
     try_it: Rc<Cell<bool>>,
     /// The first screenshot, once there is one.
     shot: Arc<Mutex<Option<ColorImage>>>,
@@ -132,8 +138,16 @@ pub fn run() -> anyhow::Result<()> {
     {
         eprintln!("could not take over the folder for screenshots: {e}");
     }
+    let agents = Rc::default();
+    let closed = windows(first, folder, &agents);
+    agents.borrow_mut().finish();
+    closed
+}
+
+/// The window, and on the first start also the one that comes back after a screenshot.
+fn windows(first: bool, folder: Option<PathBuf>, agents: &Rc<RefCell<AgentList>>) -> anyhow::Result<()> {
     let (mut again, mut shot) = (false, None);
-    while show(first, again, folder.clone(), shot)? {
+    while show(first, again, folder.clone(), shot, agents.clone())? {
         platform::let_window_go();
         let known = captures();
         let process = share::run(["capture-area"]);
@@ -153,7 +167,7 @@ fn is_current() -> bool {
 
 /// Show the window until it closes, `again` after a screenshot that the user took from it. Whether they want to take
 /// one now.
-fn show(first: bool, again: bool, folder: Option<PathBuf>, shot: Option<ColorImage>) -> anyhow::Result<bool> {
+fn show(first: bool, again: bool, folder: Option<PathBuf>, shot: Option<ColorImage>, agents: Rc<RefCell<AgentList>>) -> anyhow::Result<bool> {
     let mut builder = egui::ViewportBuilder::default().with_title("ShotCraft").with_inner_size(SIZE).with_resizable(false);
     if cfg!(target_os = "macos") {
         // The page reaches up to the top edge, behind the window's three buttons.
@@ -172,12 +186,14 @@ fn show(first: bool, again: bool, folder: Option<PathBuf>, shot: Option<ColorIma
             settings: Settings::load(),
             settings_modified: Settings::modified(),
             allowed: app_allowed,
+            first,
             welcomed: State::load().welcomed,
             continued: false,
             been_there: false,
             not_now: again,
             folder,
             login: StartAtLogin::new(login),
+            agents,
             try_it: app_try_it,
             shot,
             pictures: HashMap::new(),
@@ -264,6 +280,10 @@ fn heading(ui: &mut Ui, title: &str, text: &str) {
 /// A button with round ends. The main one of a page has the accent colour.
 fn pill(ui: &mut Ui, text: &str, main: bool) -> egui::Response {
     let height = ui.available_height().min(BUTTONS);
+    small_pill(ui, text, main, height)
+}
+
+fn small_pill(ui: &mut Ui, text: &str, main: bool, height: f32) -> egui::Response {
     ui.spacing_mut().button_padding.x = height / 2.0;
     let text = RichText::new(text).font(medium(14.0));
     let button = if main { Button::new(text.color(Color32::WHITE)).fill(theme::ACCENT) } else { Button::new(text) };
@@ -292,20 +312,26 @@ fn buttons(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     }
 }
 
-/// One or two cards side by side in one box, each with what `add` puts into it.
-fn cards(ui: &mut Ui, count: usize, mut add: impl FnMut(&mut Ui, usize)) {
+/// Two cards side by side in one box, each with what `add` puts into it. The second one comes in from the right while
+/// `second` goes from 0 to 1, and the first makes room for it.
+fn cards(ui: &mut Ui, second: f32, mut add: impl FnMut(&mut Ui, usize)) {
     ui.add_space(18.0);
     let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), 228.0), Sense::hover());
     let line = ui.visuals().widgets.noninteractive.bg_stroke;
     ui.painter().rect(all, 14, theme::box_fill(ui.visuals()), line, StrokeKind::Inside);
-    let width = all.width() / count as f32;
-    for i in 0..count {
-        let card = Rect::from_min_size(all.min + vec2(i as f32 * width, 0.0), vec2(width, all.height()));
-        if i > 0 {
-            ui.painter().vline(card.left(), all.shrink(1.0).y_range(), line);
+    let border = egui::lerp(all.right()..=all.center().x, second);
+    for (i, left, right, opacity) in [(0, all.left(), border, 1.0), (1, border, border + all.width() / 2.0, second)] {
+        if opacity == 0.0 {
+            continue;
         }
+        let card = Rect::from_x_y_ranges(left..=right, all.y_range());
         let inside = UiBuilder::new().id_salt(i).max_rect(card.shrink2(vec2(20.0, 20.0))).layout(Layout::top_down(Align::Center));
         ui.scope_builder(inside, |ui| {
+            ui.shrink_clip_rect(all);
+            ui.multiply_opacity(opacity);
+            if i > 0 {
+                ui.painter().vline(left, all.shrink(1.0).y_range(), line);
+            }
             ui.spacing_mut().item_spacing.y = 0.0;
             add(ui, i);
         });
@@ -553,8 +579,26 @@ impl Welcome {
             "Turn on ShotCraft in the list. macOS then restarts it. Is it on already? Select it, click the minus button, then click Allow again."
         };
         heading(ui, "Allow ShotCraft to take screenshots", text);
-        cards(ui, 1, |ui, _| {
+        let agents = if self.first { self.agents.borrow_mut().together(ui.ctx()) } else { None };
+        let time = ui.style().animation_time * COMING_IN;
+        let second = ui.ctx().animate_bool_with_time(ui.scope_id().with("agents"), agents.is_some(), time);
+        cards(ui, easing::cubic_out(second), |ui, card| {
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
+            if card == 1 {
+                let Some(agents) = &agents else { return };
+                self.picture(ui, "agents", include_bytes!("../../../assets/welcome/agents.png"), rect);
+                about(ui, "Your agents", "Optional", &about_agents(agents));
+                card_button(ui, |ui| match agents.state {
+                    AgentState::Connected => done(ui, "Connected"),
+                    state => {
+                        if state == AgentState::Connecting {
+                            ui.add_space(6.0);
+                        }
+                        self.connect_agents(ui, state, 31.0);
+                    }
+                });
+                return;
+            }
             self.picture(ui, "display", include_bytes!("../../../assets/welcome/display.png"), rect);
             about(ui, "Screen recording", "Needed", what);
             card_button(ui, |ui| {
@@ -578,13 +622,23 @@ impl Welcome {
         }
     }
 
+    /// What is left to do about the agents.
+    fn connect_agents(&self, ui: &mut Ui, state: AgentState, height: f32) {
+        match state {
+            AgentState::Ready if small_pill(ui, "Connect", false, height).clicked() => self.agents.borrow_mut().connect_all(),
+            AgentState::Failed if small_pill(ui, "Open Settings", false, height).clicked() => share::spawn(["open-settings", "--tab", "agents"]),
+            AgentState::Connecting => drop(ui.label(RichText::new("Connecting…").color(ui.visuals().weak_text_color()))),
+            _ => {}
+        }
+    }
+
     fn choose_keys(&mut self, ui: &mut Ui, t: f32) {
         self.keyboard(ui, t);
         heading(ui, "Choose your screenshot keys", "3 captures the whole screen, 4 an area, and 5 shows all modes.");
         let keys = &self.settings.hotkeys;
         let separate = [&keys.capture_fullscreen, &keys.capture_area, &keys.all_in_one].map(String::as_str);
         let mut chosen = None;
-        cards(ui, 2, |ui, card| {
+        cards(ui, 1.0, |ui, card| {
             let (bindings, button) = if card == 0 { (mac_keys::KEYS.map(|key| key.binding), "Use the Mac's Keys") } else { (separate, "Use Separate Keys") };
             key_set(ui, bindings);
             if card == 0 {
@@ -682,6 +736,20 @@ impl Welcome {
                 }
             }
             self.login.row(rows);
+            // On a Mac, the first page of the first start has them.
+            let agents = if self.first && cfg!(target_os = "macos") { None } else { self.agents.borrow_mut().together(rows.ctx()) };
+            if let Some(agents) = agents.filter(|agents| agents.state != AgentState::Connected || agents.new) {
+                let text = match agents.state {
+                    AgentState::Failed => "Not all agents are connected".into(),
+                    AgentState::Connected if agents.asks => "Cursor asks you to confirm it".into(),
+                    AgentState::Connected => "Start a new session in your agent to use it".into(),
+                    _ => format!("Screenshots for {}", agents.names),
+                };
+                rows.row(&text, None, |ui| match agents.state {
+                    AgentState::Connected => settings_view::done(ui, "Connected"),
+                    state => self.connect_agents(ui, state, 27.0),
+                });
+            }
         });
         if let Some(folder) = self.folder.as_ref().filter(|folder| self.settings.save_dir == **folder).and_then(|folder| folder.file_name()) {
             hint(ui, &format!("You save to the folder “{}”, as with the Mac's own tool.", folder.display()));
@@ -732,6 +800,16 @@ impl Welcome {
                 ui.ctx().send_viewport_cmd(ViewportCommand::Close);
             }
         });
+    }
+}
+
+/// What agents can do, and what the user has to do for it. For the first page, which only a Mac has.
+fn about_agents(agents: &Together) -> String {
+    match agents.state {
+        AgentState::Failed => "Something went wrong. Settings says what.".into(),
+        AgentState::Connected if agents.asks => "Cursor asks you to confirm it.".into(),
+        AgentState::Connected if agents.new => "Start a new session. The app it runs in, such as Terminal, needs the permission too.".into(),
+        _ => format!("{} can take screenshots too.", agents.names),
     }
 }
 
@@ -803,6 +881,8 @@ impl eframe::App for Welcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::agents_view::tests::{install, wait_for};
     #[cfg(target_os = "macos")]
     use crate::platform::stand_in;
     use crate::test_window::Window;
@@ -815,12 +895,14 @@ mod tests {
             settings: Settings::load(),
             settings_modified: Settings::modified(),
             allowed: Arc::new(AtomicBool::new(true)),
+            first: !State::load().welcomed,
             welcomed: State::load().welcomed,
             continued: true,
             been_there: false,
             not_now: false,
             folder: None,
             login: StartAtLogin::new(std::thread::spawn(|| None)),
+            agents: Rc::default(),
             try_it: Rc::default(),
             shot: Arc::default(),
             pictures: HashMap::new(),
@@ -1068,6 +1150,52 @@ mod tests {
             assert!(window.shows("It works") && !window.shows(READY), "and it stays");
         }
         assert!(window.spoken().iter().any(|text| text == "Your first screenshot"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_first_page_connects_all_agents_in_one_step() {
+        let Some(mut window) = window("the_first_page_connects_all_agents_in_one_step", || install("{}")) else { return };
+        window.app.continued = false;
+        assert!(window.shows("Screen recording") && !window.shows("Your agents"), "nobody waits for the agents");
+        wait_for(&mut window, "Claude Code and Codex can take screenshots too.");
+        window.click("Connect");
+        wait_for(&mut window, &format!("{}Connected", icon::CHECK_CIRCLE));
+        assert!(window.shows("Start a new session. The app it runs in, such as Terminal, needs the permission too."));
+        window.click("Continue");
+        window.click("Use Separate Keys");
+        assert!(window.shows(READY) && !window.shows("Your agents"), "once is enough");
+    }
+
+    /// Without a first page, or after it, the last one offers the same as long as there is something to do.
+    #[cfg(unix)]
+    #[test]
+    fn the_last_page_connects_agents_that_are_not_connected() {
+        let Some(mut window) = window("the_last_page_connects_agents_that_are_not_connected", || {
+            State::update(|s| s.welcomed = true);
+            install("{}");
+        }) else {
+            return;
+        };
+        let fail = run_dir().parent().unwrap().join("fail");
+        std::fs::write(&fail, "").unwrap();
+        const OFFER: &str = "Screenshots for Claude Code and Codex";
+        wait_for(&mut window, OFFER);
+        window.click("Connect");
+        wait_for(&mut window, "Not all agents are connected");
+        assert!(window.shows("Open Settings") && !window.shows("Connected"));
+
+        std::fs::remove_file(fail).unwrap();
+        window.app = opened();
+        wait_for(&mut window, OFFER);
+        window.click("Connect");
+        wait_for(&mut window, "Connected");
+        assert!(window.shows("Start a new session in your agent to use it"));
+        window.app = opened();
+        for _ in 0..40 {
+            assert!(!window.shows(OFFER) && !window.shows("Connected"), "nothing is left to do");
+            std::thread::sleep(Duration::from_millis(25));
+        }
     }
 
     #[cfg(target_os = "macos")]

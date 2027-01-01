@@ -17,17 +17,6 @@ pub fn raise_all_windows() {
 #[cfg(not(target_os = "macos"))]
 pub fn raise_all_windows() {}
 
-/// For a process that goes on after its last window has closed (macOS). The window fades out, and is gone only once the
-/// process has handled events for that long.
-#[cfg(target_os = "macos")]
-pub fn let_windows_go() {
-    use objc2_foundation::{NSDate, NSRunLoop};
-    NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.5));
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn let_windows_go() {}
-
 /// Whether this process is the active app (macOS).
 #[cfg(target_os = "macos")]
 pub fn is_active() -> bool {
@@ -160,7 +149,7 @@ pub fn screenshot_folder() -> Option<std::path::PathBuf> {
     None
 }
 
-/// Wait until the window that has just closed is gone from the screen, or it ends up in the next capture.
+/// Wait until the window that has just closed is gone from the screen, in a process that goes on.
 #[cfg(target_os = "macos")]
 pub fn let_window_go() {
     use objc2_foundation::{NSDate, NSRunLoop};

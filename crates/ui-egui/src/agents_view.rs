@@ -46,6 +46,26 @@ struct Row {
     next: Option<&'static str>,
 }
 
+/// All agents at once, for a window that connects them in one step.
+pub(crate) struct Together {
+    /// "Claude Code and Codex"
+    pub names: String,
+    pub state: State,
+    /// They have been connected from this window.
+    pub new: bool,
+    /// Cursor waits for the user's answer.
+    pub asks: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum State {
+    Ready,
+    Connecting,
+    Connected,
+    /// Not with all of them. The list says why.
+    Failed,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Change {
     Connect,
@@ -60,6 +80,11 @@ enum Click {
 impl Row {
     fn new(agent: Agent) -> Self {
         Self { agent, now: Ok(Connection::None), work: None, changed: false, problem: None, next: None }
+    }
+
+    /// Not connected, and nobody has been asked to do it.
+    fn is_free(&self) -> bool {
+        self.now == Ok(Connection::None) && self.work.is_none() && self.next.is_none()
     }
 
     fn start(&mut self, agents: &Arc<Agents>, change: Change) {
@@ -190,11 +215,41 @@ impl AgentList {
         }
     }
 
+    /// `None` until the first look is over, and on a computer without agents.
+    pub(crate) fn together(&mut self, ctx: &egui::Context) -> Option<Together> {
+        self.follow(ctx);
+        let rows = self.rows.as_ref()?;
+        let names: Vec<_> = rows.iter().map(|row| row.agent.name()).collect();
+        let (last, others) = names.split_last()?;
+        let any = |is: fn(&Row) -> bool| rows.iter().any(is);
+        let state = if any(|row| row.work.is_some()) {
+            State::Connecting
+        } else if any(|row| row.problem.is_some() || row.now.is_err()) {
+            State::Failed
+        } else if any(Row::is_free) {
+            State::Ready
+        } else {
+            State::Connected
+        };
+        Some(Together {
+            names: if others.is_empty() { (*last).to_owned() } else { format!("{} and {last}", others.join(", ")) },
+            state,
+            new: any(|row| row.next.is_some()),
+            asks: any(|row| row.next.is_some() && row.now == Ok(Connection::None)),
+        })
+    }
+
+    /// Connects every agent that does not have ShotCraft yet, in whatever form.
+    pub(crate) fn connect_all(&mut self) {
+        let Some(agents) = &self.agents else { return };
+        self.rows.iter_mut().flatten().filter(|row| row.is_free()).for_each(|row| row.start(agents, Change::Connect));
+    }
+
     /// Waits for the changes that are under way, which would otherwise end halfway with this process. They have a time limit.
     pub(crate) fn finish(&mut self) {
         let changes: Vec<_> = self.rows.iter_mut().flatten().filter_map(|row| row.work.take()).collect();
         if !changes.is_empty() {
-            platform::let_windows_go();
+            platform::let_window_go();
         }
         for (_, work) in changes {
             let _ = work.join();
@@ -239,7 +294,7 @@ impl AgentList {
 
 #[cfg(test)]
 #[cfg(unix)]
-mod tests {
+pub(crate) mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
     use std::time::Instant;
@@ -287,6 +342,7 @@ get)
   while [ -f wait ]; do sleep 0.05; done
   [ -f codex ] && exec cat codex
   echo "Error: No MCP server named 'shotcraft' found." >&2; exit 1 ;;
+add) printf '{"transport": {"command": "%s", "args": ["mcp"]}}' "$5" > codex ;;
 remove) rm codex ;;
 esac
 "#;
@@ -294,6 +350,12 @@ esac
     /// The list, with both in place and this in its settings.
     fn window(test: &str, settings: &str) -> Option<Window<Page>> {
         let window = Window::open(module_path!(), test, vec2(560.0, 400.0), Page::default)?;
+        install(settings);
+        Some(window)
+    }
+
+    /// Puts both in place, with this in the settings of Claude Code.
+    pub(crate) fn install(settings: &str) {
         let (bin, claude) = (home().join(".local").join("bin"), home().join(".claude"));
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::create_dir_all(&claude).unwrap();
@@ -302,11 +364,10 @@ esac
             std::fs::write(bin.join(name), script).unwrap();
             std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        Some(window)
     }
 
     /// Waits until the window shows a text, or no longer does.
-    fn wait(window: &mut Window<Page>, text: &str, there: bool) {
+    fn wait<A: eframe::App>(window: &mut Window<A>, text: &str, there: bool) {
         let end = Instant::now() + Duration::from_secs(8);
         while window.shows(text) != there {
             assert!(Instant::now() < end, "{text}, wanted {there}: {:?}", window.frame(&[]));
@@ -314,7 +375,7 @@ esac
         }
     }
 
-    fn wait_for(window: &mut Window<Page>, text: &str) {
+    pub(crate) fn wait_for<A: eframe::App>(window: &mut Window<A>, text: &str) {
         wait(window, text, true);
     }
 
