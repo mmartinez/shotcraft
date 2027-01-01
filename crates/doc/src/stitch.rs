@@ -57,7 +57,7 @@ impl Frame {
             for (cell, above) in row.chunks(cell_width * 4).zip(&mut above) {
                 let pixels = cell.as_chunks::<4>().0;
                 let hash = pixels.iter().fold(0u64, |h, &p| (h.rotate_left(5) ^ u32::from_ne_bytes(p) as u64).wrapping_mul(0x517c_c1b7_2722_0a95)) & !PLAIN;
-                let plain = hash == *above && pixels.iter().all(|p| *p == pixels[0]);
+                let plain = hash == *above && pixels.iter().all(|p| Some(p) == pixels.first());
                 cells.push(if plain { hash | PLAIN } else { hash });
                 *above = hash;
             }
@@ -112,7 +112,7 @@ impl Stitcher {
             return Push::Unchanged;
         }
         let find = |prev: &Frame, cur: &Frame, columns: &Range<usize>| {
-            let same = |(p, c): &(&[u64], &[u64])| p[columns.clone()].iter().zip(&c[columns.clone()]).all(|(p, c)| same_cell(*p, *c));
+            let same = |(p, c): &(&[u64], &[u64])| in_columns(p, columns).iter().zip(in_columns(c, columns)).all(|(p, c)| same_cell(*p, *c));
             let footer = self.footer.unwrap_or_else(|| prev.rows().zip(cur.rows()).rev().take(h / 3).take_while(same).count());
             find_offset(prev, cur, columns, h - footer).map(|(dy, clear)| (dy, clear, footer))
         };
@@ -181,10 +181,14 @@ fn compare_in_place(prev: &Frame, cur: &Frame) -> (Range<usize>, bool) {
         changed_rows += usize::from(any_changed);
     }
     let still = !too_different(changed_rows, rows);
-    let changed = &changed[..cur.cells_per_row];
-    let most = changed.iter().max().copied().unwrap_or(0);
+    let changed = changed.iter().take(cur.cells_per_row);
+    let most = changed.clone().max().copied().unwrap_or(0);
     let busy = |&n: &usize| at_least_half(n, most);
-    (changed.iter().position(busy).unwrap_or(0)..changed.iter().rposition(busy).map_or(0, |i| i + 1), still)
+    (changed.clone().position(busy).unwrap_or(0)..changed.clone().rposition(busy).map_or(0, |i| i + 1), still)
+}
+
+fn in_columns<'a>(row: &'a [u64], columns: &Range<usize>) -> &'a [u64] {
+    row.get(columns.clone()).unwrap_or_default()
 }
 
 fn too_different(different: usize, rows: usize) -> bool {
@@ -197,36 +201,38 @@ fn at_least_half(n: usize, of: usize) -> bool {
 
 /// Scroll distance `dy` such that `prev` row `k + dy` equals `cur` row `k` above `band_end`, where a sticky footer starts.
 /// The distance with the largest share of matching rows wins, unless it rests on far fewer rows than another.
-/// The flag says that no other distance fits about as many rows about as well.
+/// The flag says that no other distance fits half as many rows about as well, or as many rows at all.
 fn find_offset(prev: &Frame, cur: &Frame, columns: &Range<usize>, band_end: usize) -> Option<(usize, bool)> {
-    // A handful of rows in a high area can look alike by chance.
+    // In a high area a short overlap can look alike by chance.
     let least = MIN_COMPARED_ROWS.max(band_end / 16);
     let mut found: Vec<(usize, f32, usize)> = Vec::new();
     let mut best: Option<(usize, f32, usize)> = None;
-    for dy in 1..band_end.saturating_sub(MIN_COMPARED_ROWS) {
+    for dy in 1..band_end.saturating_sub(least) {
         let rows = band_end - dy;
         let mut compared = 0usize;
         let mut different = 0usize;
         for ((c, below), p) in cur.rows().zip(prev.rows().skip(dy)).zip(prev.rows()).take(rows) {
-            let Some(same) = same_row(&c[columns.clone()], &below[columns.clone()], &p[columns.clone()]) else { continue };
+            let Some(same) = same_row(in_columns(c, columns), in_columns(below, columns), in_columns(p, columns)) else { continue };
             compared += 1;
             different += usize::from(!same);
             if too_different(different, rows) {
                 break;
             }
         }
-        if compared < least || too_different(different, compared) {
+        if compared < MIN_COMPARED_ROWS || too_different(different, compared) {
             continue;
         }
-        let score = (compared - different) as f32 / compared as f32;
-        found.push((dy, score, compared));
-        if best.is_none_or(|(_, s, rows)| score > s && at_least_half(compared, rows)) {
+        let matched = compared - different;
+        let score = matched as f32 / compared as f32;
+        found.push((dy, score, matched));
+        if best.is_none_or(|(_, s, rows)| score > s && at_least_half(matched, rows)) {
             best = found.last().copied();
         }
     }
     let (dy, score, rows) = best?;
     let close = score - 0.05..;
-    Some((dy, !found.iter().any(|(d, s, r)| *d != dy && close.contains(s) && at_least_half(*r, rows))))
+    let rival = |&(d, s, r): &(usize, f32, usize)| d != dy && (close.contains(&s) && at_least_half(r, rows) || (rows..).contains(&r));
+    Some((dy, !found.iter().any(rival)))
 }
 
 /// Whether two cells look the same, whatever is above them.
@@ -424,9 +430,13 @@ mod tests {
 
     #[test]
     fn the_least_that_counts_as_a_match() {
-        let prev: Vec<u32> = (1..=12).chain([0]).collect();
-        let cur: Vec<u32> = (7..=12).chain([0; 7]).collect();
+        // The first empty row below others counts as well.
+        let prev: Vec<u32> = (1..=11).chain([0; 2]).collect();
+        let cur: Vec<u32> = (7..=11).chain([0; 8]).collect();
         assert_eq!(offset_of(&prev, &cur), Some((6, true)), "six rows");
+        let prev: Vec<u32> = (1..=10).chain([0; 3]).collect();
+        let cur: Vec<u32> = (7..=10).chain([0; 9]).collect();
+        assert_eq!(offset_of(&prev, &cur), None, "five rows");
 
         let prev: Vec<u32> = (1..=30).collect();
         let mut cur: Vec<u32> = (11..=30).chain([0; 10]).collect();
@@ -492,6 +502,33 @@ mod tests {
         let mut whole = view(&p, 0, 160);
         image::imageops::replace(&mut whole, &footer, 0, 130);
         assert!(s.finish().unwrap() == whole);
+    }
+
+    #[test]
+    fn a_few_lines_on_an_empty_page_are_enough() {
+        let noise = page(40, 560);
+        let p = RgbaImage::from_fn(40, 560, |x, y| if (190..200).contains(&y) { *noise.get_pixel(x, y) } else { image::Rgba([255; 4]) });
+        let mut s = Stitcher::new(10_000);
+        s.push(view(&p, 0, 400));
+        for top in [40, 80, 120, 160] {
+            assert_eq!(s.push(view(&p, top, 400)), Push::Appended(40), "at {top}");
+        }
+        assert!(s.finish().unwrap() == p);
+    }
+
+    #[test]
+    fn rows_that_repeat_are_not_added_twice() {
+        let noise = page(40, 200);
+        // Rows repeat every 20 but for 40 to 54, and three change while the content scrolls by 55.
+        let p = RgbaImage::from_fn(40, 155, |x, y| *noise.get_pixel(x, if (40..55).contains(&y) { y } else { y % 20 }));
+        let mut scrolled = view(&p, 55, 100);
+        for y in [30, 35, 40] {
+            image::imageops::replace(&mut scrolled, &view(&noise, 150 + y, 1), 0, y as i64);
+        }
+        let mut s = Stitcher::new(10_000);
+        s.push(view(&p, 0, 100));
+        assert!(!matches!(s.push(scrolled), Push::Appended(_)), "75 fits as well, and would add 20 rows twice");
+        assert_eq!(s.push(view(&p, 30, 100)), Push::Appended(30));
     }
 
     #[test]
