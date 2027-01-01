@@ -20,7 +20,7 @@ use egui_phosphor::regular as icon;
 use shotcraft_engine::capture;
 use shotcraft_engine::config::run_dir;
 
-use crate::platform::{self, SettingsWindow};
+use crate::platform::{self, OwnWindow, SettingsWindow, WindowLook};
 use crate::settings_view::medium;
 use crate::{dragout, theme};
 
@@ -44,6 +44,8 @@ pub struct PermissionCard {
     opened: Instant,
     /// ShotCraft is in the list already and only has to be turned on.
     listed: bool,
+    /// Before macOS 13, a padlock keeps the list from being changed.
+    locked: bool,
     /// Ends with the drag of the icon.
     drag: Option<Receiver<bool>>,
     closed: bool,
@@ -55,11 +57,12 @@ enum Step {
     Waiting,
     Docked(Docked),
     /// Back to the welcome window.
-    Leaving(platform::WindowLook, Flight),
+    Leaving(OwnWindow, WindowLook, Flight),
 }
 
 struct Docked {
-    before: platform::WindowLook,
+    window: OwnWindow,
+    before: WindowLook,
     arrival: Flight,
     flight: Flight,
     /// From the window of System Settings to the card.
@@ -77,8 +80,8 @@ struct Flight {
 
 impl Flight {
     /// From where the window is now.
-    fn start() -> Option<Self> {
-        Some(Self { from: platform::window_frame()?, since: Instant::now() })
+    fn start(window: &OwnWindow) -> Option<Self> {
+        Some(Self { from: window.frame()?, since: Instant::now() })
     }
 
     fn progress(&self) -> f32 {
@@ -86,10 +89,10 @@ impl Flight {
     }
 
     /// Moves the window. Returns whether it has arrived.
-    fn go(&self, to: Rect) -> bool {
+    fn go(&self, window: &OwnWindow, to: Rect) -> bool {
         let t = self.progress();
         let frame = self.from.lerp_towards(&to, t);
-        platform::set_window_frame(Rect::from_min_size(frame.min.round(), frame.size().round()));
+        window.set_frame(Rect::from_min_size(frame.min.round(), frame.size().round()));
         t >= 1.0
     }
 }
@@ -104,9 +107,10 @@ struct Seen {
 
 /// Looks for the window of System Settings until the card is gone. macOS tells nobody without the Accessibility
 /// permission that a window moves, so this has to ask: often while it moves, and rarely enough otherwise.
-fn watch(ctx: &egui::Context, seen: Weak<Mutex<Seen>>) {
+/// Fails when macOS starts no more threads.
+fn watch(ctx: &egui::Context, seen: Weak<Mutex<Seen>>) -> std::io::Result<()> {
     let ctx = ctx.clone();
-    std::thread::spawn(move || {
+    let look = move || {
         let (mut last, mut changed) = (Seen::default(), None::<Instant>);
         while let Some(seen) = seen.upgrade() {
             let now = Seen { window: platform::settings_window(last.window.map(|w| w.id)), in_front: platform::settings_in_front() };
@@ -119,7 +123,8 @@ fn watch(ctx: &egui::Context, seen: Weak<Mutex<Seen>>) {
             let moving = changed.is_some_and(|at| at.elapsed() < Duration::from_secs(1));
             std::thread::sleep(Duration::from_millis(if moving { 8 } else { 33 }));
         }
-    });
+    };
+    std::thread::Builder::new().spawn(look).map(drop)
 }
 
 /// Where the card goes: below the window and in line with its right edge, where the list is. Without room there, on the
@@ -148,25 +153,32 @@ fn bundle_of(exe: &Path) -> Option<PathBuf> {
 }
 
 impl PermissionCard {
-    /// For the click that opens the list. `outdated` says that the entry there is from before an update: it looks turned
-    /// on but no longer counts. `None` when ShotCraft does not run from an app bundle, so there is nothing to drag.
-    pub fn open(ctx: &egui::Context, outdated: bool) -> Option<Self> {
+    /// For the click that opens the list. `None` when ShotCraft does not run from an app bundle, so there is nothing to
+    /// drag, or when nothing can look for the list.
+    pub fn open(ctx: &egui::Context) -> Option<Self> {
         if !cfg!(target_os = "macos") {
             return None;
         }
         let bundle = bundle_of(&std::env::current_exe().ok()?)?;
-        if outdated {
-            platform::forget_screen_recording();
-        }
+        let seen = Arc::default();
+        watch(ctx, Arc::downgrade(&seen)).ok()?;
         // These lists ignore apps dropped on them since macOS 27.3. Before, asking would put a dialog over the card.
         let listed = platform::macos_at_least(27, 3);
         if listed {
             capture::request_screen_access();
         }
-        let seen = Arc::default();
-        watch(ctx, Arc::downgrade(&seen));
         let icon = theme::picture(ctx, "app-icon", theme::APP_ICON);
-        Some(Self { bundle, icon, seen, opened: Instant::now(), listed, drag: None, closed: false, step: Step::Waiting })
+        Some(Self {
+            bundle,
+            icon,
+            seen,
+            opened: Instant::now(),
+            listed,
+            locked: !platform::macos_at_least(13, 0),
+            drag: None,
+            closed: false,
+            step: Step::Waiting,
+        })
     }
 
     /// Moves the window and follows System Settings, also while the window is covered and paints nothing. `allowed` says
@@ -180,15 +192,15 @@ impl PermissionCard {
                 }
                 if let Some(window) = seen.window.filter(|w| w.on_screen)
                     && let Some(card) = place(window.rect, &platform::displays())
-                    && let Some(flight) = Flight::start()
-                    && let Some(before) = platform::become_card()
+                    && let Some(own) = platform::own_window()
+                    && let Some(flight) = Flight::start(&own)
+                    && let Some(before) = own.become_card()
                 {
                     let offset = card.min - window.rect.min;
-                    self.step = Step::Docked(Docked { before, arrival: flight, flight, offset, level: None, behind_since: None, lost_since: None });
-                    if platform::voice_over() {
-                        // So that it reads the card, and Return reaches it.
-                        ctx.send_viewport_cmd(ViewportCommand::Focus);
-                    }
+                    self.step =
+                        Step::Docked(Docked { window: own, before, arrival: flight, flight, offset, level: None, behind_since: None, lost_since: None });
+                    // So that Return and screen readers reach the card. Without an icon in the Dock, Cmd+Tab does not.
+                    ctx.send_viewport_cmd(ViewportCommand::Focus);
                     ctx.request_repaint();
                 } else if self.opened.elapsed() >= PATIENCE {
                     self.put_into_list(); // The written steps say to turn it on there.
@@ -201,38 +213,38 @@ impl PermissionCard {
             Step::Docked(docked) => {
                 let there = seen.window.filter(|w| w.on_screen);
                 // On another Space the card is out of sight together with System Settings, and waits there.
-                let lost = there.is_none() && (seen.window.is_none() || platform::on_active_space());
+                let lost = there.is_none() && (seen.window.is_none() || docked.window.on_active_space());
                 if allowed || self.closed || lasts(&mut docked.lost_since, lost, ctx) {
                     ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::Normal));
                     ctx.request_repaint();
-                    let from = platform::window_frame().unwrap_or(docked.before.frame);
-                    self.step = Step::Leaving(docked.before.clone(), Flight { from, since: Instant::now() });
+                    let from = docked.window.frame().unwrap_or(docked.before.frame);
+                    self.step = Step::Leaving(docked.window.clone(), docked.before.clone(), Flight { from, since: Instant::now() });
                     return false;
                 }
                 docked.stay_with(seen.in_front, ctx);
                 if let Some(window) = there
                     && let Some(card) = place(window.rect, &platform::displays())
                 {
-                    platform::come_to_active_space();
+                    docked.window.come_to_active_space();
                     let offset = card.min - window.rect.min;
                     // It changes sides rather than following the window.
                     if (offset - docked.offset).length() > SIZE.y
-                        && let Some(flight) = Flight::start()
+                        && let Some(flight) = Flight::start(&docked.window)
                     {
                         docked.flight = flight;
                     }
                     docked.offset = offset;
-                    if !docked.flight.go(card) {
+                    if !docked.flight.go(&docked.window, card) {
                         ctx.request_repaint_after(TICK);
                     }
                 }
                 false
             }
-            Step::Leaving(before, flight) => {
+            Step::Leaving(window, before, flight) => {
                 ctx.request_repaint_after(TICK);
-                let arrived = flight.go(before.frame);
+                let arrived = flight.go(window, before.frame);
                 if arrived {
-                    platform::become_window(before);
+                    window.become_window(before);
                 }
                 arrived
             }
@@ -251,7 +263,7 @@ impl PermissionCard {
         let opacity = match &self.step {
             Step::Waiting => return false,
             Step::Docked(docked) => docked.arrival.progress(),
-            Step::Leaving(_, flight) => 1.0 - flight.progress(),
+            Step::Leaving(_, _, flight) => 1.0 - flight.progress(),
         };
         let fill = root.visuals().panel_fill.lerp_to_gamma(theme::box_fill(root.visuals()), opacity);
         egui::CentralPanel::default().frame(egui::Frame::new().fill(fill)).show(root, |ui| {
@@ -262,8 +274,11 @@ impl PermissionCard {
     }
 
     fn paint(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
-        const THEN: &str = "macOS then asks for your password.";
         let ctx = &ui.ctx().clone();
+        self.closed |= ctx.input(|i| i.key_pressed(Key::Escape));
+        // On its way back the card only looks like one.
+        let over = self.closed || matches!(self.step, Step::Leaving(..));
+        let then = if self.locked { "Click the padlock there first." } else { "macOS then asks for your password." };
         if self.drag.as_ref().is_some_and(|drag| drag.try_recv() != Err(std::sync::mpsc::TryRecvError::Empty)) {
             self.drag = None;
             // macOS kept the release of the mouse button for itself.
@@ -279,7 +294,7 @@ impl PermissionCard {
         } else {
             let response = ui.interact(at, ui.scope_id().with("icon"), Sense::click_and_drag()).on_hover_cursor(CursorIcon::Grab);
             response.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Put ShotCraft into the list without dragging"));
-            if response.drag_started() && self.drag.is_none() {
+            if response.drag_started() && self.drag.is_none() && !over {
                 self.drag_out(ctx, frame);
             }
             if self.drag.is_some() {
@@ -294,7 +309,7 @@ impl PermissionCard {
                 ui.painter().rect_stroke(at.expand(2.0), 15, Stroke::new(2.0, theme::ACCENT), egui::StrokeKind::Outside);
             }
             let nothing_focused = ctx.memory(|m| m.focused().is_none());
-            if response.clicked() || nothing_focused && ctx.input(|i| i.key_pressed(Key::Enter)) {
+            if !over && (response.clicked() || nothing_focused && ctx.input(|i| i.key_pressed(Key::Enter))) {
                 self.put_into_list();
             }
         }
@@ -306,9 +321,9 @@ impl PermissionCard {
         };
         let painter = ui.painter();
         let text = painter.text(origin + vec2(90.0, 43.0), Align2::LEFT_BOTTOM, title, medium(15.0), strong);
-        let text = text.union(painter.text(origin + vec2(90.0, 45.0), Align2::LEFT_TOP, THEN, FontId::proportional(12.5), weak));
+        let text = text.union(painter.text(origin + vec2(90.0, 45.0), Align2::LEFT_TOP, then, FontId::proportional(12.5), weak));
         let response = ui.interact(text, ui.scope_id().with("text"), Sense::hover());
-        response.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{title}. {THEN}{without_mouse}")));
+        response.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{title}. {then}{without_mouse}")));
         ctx.accesskit_node_builder(response.id, |node| node.set_live(Live::Polite));
 
         let center = origin + vec2(SIZE.x - 24.0, 22.0);
@@ -321,7 +336,7 @@ impl PermissionCard {
         if response.has_focus() {
             ui.painter().circle_stroke(center, 11.0, Stroke::new(2.0, theme::ACCENT));
         }
-        self.closed |= response.clicked() || ctx.input(|i| i.key_pressed(Key::Escape));
+        self.closed |= response.clicked();
     }
 
     fn paint_icon(&self, ui: &Ui, at: Rect) {
@@ -408,6 +423,7 @@ mod tests {
                 seen: Arc::default(),
                 opened: Instant::now(),
                 listed,
+                locked: false,
                 drag: None,
                 closed: false,
                 step: Step::Waiting,

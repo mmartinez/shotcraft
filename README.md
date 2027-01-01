@@ -126,6 +126,7 @@ The launcher's right-click menu offers the capture modes directly.
 - macOS: ShotCraft needs the Screen Recording permission and asks for it on its first start.
   Click Allow: System Settings opens, and a small card with ShotCraft's icon appears next to it.
   Drag the icon into the list "Screen & System Audio Recording" and enter your password.
+  On macOS 11 and 12, click the padlock below the list first.
   Without a mouse, press Return on the card, then turn on ShotCraft in the list.
   From macOS 27.3 on, ShotCraft is in the list already and you only turn it on.
   macOS then restarts ShotCraft.

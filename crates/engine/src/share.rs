@@ -63,7 +63,17 @@ where
 /// Whether a mode launched now may record the screen. macOS keeps telling a running process "no" after the
 /// user has allowed it, so this asks through a new one.
 pub fn screen_access() -> bool {
-    this_app().arg("screen-access").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+    ask_screen_access() == Some(true)
+}
+
+/// The same, or `None` when that process could not answer.
+pub fn ask_screen_access() -> Option<bool> {
+    let status = this_app().arg("screen-access").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().ok()?;
+    match status.code() {
+        Some(0) => Some(true),
+        Some(1) => Some(false),
+        _ => None,
+    }
 }
 
 /// A launched mode whose failure we report. Its stderr goes to a file in the run folder, not a pipe: a

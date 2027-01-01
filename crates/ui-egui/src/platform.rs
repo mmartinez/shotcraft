@@ -140,18 +140,12 @@ mod mac_window {
         NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(NSOperatingSystemVersion { majorVersion: major, minorVersion: minor, patchVersion: 0 })
     }
 
-    /// Remove ShotCraft, and only ShotCraft, from the list of apps that may record the screen.
-    pub fn forget_screen_recording() {
+    /// Remove ShotCraft, and only ShotCraft, from the list of apps that may record the screen; whether that worked.
+    pub fn forget_screen_recording() -> bool {
         // Without an identifier, tccutil would remove every app.
-        let Some(id) = NSBundle::mainBundle().bundleIdentifier().map(|id| id.to_string()).filter(|id| !id.trim().is_empty()) else { return };
+        let Some(id) = NSBundle::mainBundle().bundleIdentifier().map(|id| id.to_string()).filter(|id| !id.trim().is_empty()) else { return false };
         let done = Command::new("/usr/bin/tccutil").args(["reset", "ScreenCapture", &id]).stdin(Stdio::null()).stdout(Stdio::null()).status();
-        if !done.is_ok_and(|status| status.success()) {
-            eprintln!("could not remove the old entry from the Screen Recording list");
-        }
-    }
-
-    pub fn voice_over() -> bool {
-        NSWorkspace::sharedWorkspace().isVoiceOverEnabled()
+        done.is_ok_and(|status| status.success())
     }
 
     /// Whether System Settings or this process is the active app.
@@ -165,7 +159,8 @@ mod mac_window {
     }
 
     /// The window with this id, wherever it is, else the largest one of System Settings on the screen. macOS tells every
-    /// app where windows are. `xcap` leaves out those without a title, and titles need the permission.
+    /// app where windows are. `xcap` leaves out those without a title, and titles need the permission. So nobody can tell
+    /// which page System Settings shows.
     pub fn settings_window(id: Option<u32>) -> Option<SettingsWindow> {
         autoreleasepool(|_| match id {
             Some(id) => windows(CGWindowListOption::OptionIncludingWindow, id)
@@ -219,67 +214,70 @@ mod mac_window {
         NSScreen::screens(mtm).iter().map(|screen| from_appkit(screen.visibleFrame(), height)).collect()
     }
 
-    /// The window of this process. One that was closed before may still be around.
-    fn window() -> Option<Retained<NSWindow>> {
+    /// The window of this process. It is kept from when it could be seen: AppKit does not count hidden windows among
+    /// those that can become the main one.
+    #[derive(Clone)]
+    pub struct OwnWindow(Retained<NSWindow>);
+
+    pub fn own_window() -> Option<OwnWindow> {
         let windows = NSApplication::sharedApplication(MainThreadMarker::new()?).windows();
-        windows.iter().filter(|window| window.canBecomeMainWindow()).max_by_key(|window| window.isVisible())
+        windows.iter().find(|window| window.canBecomeMainWindow()).map(OwnWindow)
     }
 
-    pub fn window_frame() -> Option<Rect> {
-        Some(from_appkit(window()?.frame(), primary_height(MainThreadMarker::new()?)?))
-    }
-
-    /// Position and size in one step; winit sets one after the other, which shows.
-    pub fn set_window_frame(frame: Rect) {
-        let Some(height) = MainThreadMarker::new().and_then(primary_height) else { return };
-        let Some(window) = window() else { return };
-        let origin = NSPoint::new(frame.left().into(), height - f64::from(frame.bottom()));
-        let frame = NSRect::new(origin, NSSize::new(frame.width().into(), frame.height().into()));
-        if window.frame() != frame {
-            window.setFrame_display(frame, false);
+    impl OwnWindow {
+        pub fn frame(&self) -> Option<Rect> {
+            Some(from_appkit(self.0.frame(), primary_height(MainThreadMarker::new()?)?))
         }
-    }
 
-    pub fn on_active_space() -> bool {
-        window().is_some_and(|window| window.isOnActiveSpace())
-    }
-
-    /// Follow the user to the Space that shows System Settings, without becoming the active app.
-    pub fn come_to_active_space() {
-        if let Some(window) = window().filter(|window| !window.isOnActiveSpace()) {
-            window.orderFrontRegardless();
+        /// Position and size in one step; winit sets one after the other, which shows.
+        pub fn set_frame(&self, frame: Rect) {
+            let Some(height) = MainThreadMarker::new().and_then(primary_height) else { return };
+            let origin = NSPoint::new(frame.left().into(), height - f64::from(frame.bottom()));
+            let frame = NSRect::new(origin, NSSize::new(frame.width().into(), frame.height().into()));
+            if self.0.frame() != frame {
+                self.0.setFrame_display(frame, false);
+            }
         }
-    }
 
-    /// Hide the title bar. The window keeps the round corners and the shadow macOS gives to windows with one.
-    pub fn become_card() -> Option<WindowLook> {
-        let (frame, window) = (window_frame()?, window()?);
-        let look = Look {
-            style: window.styleMask(),
-            transparent_title_bar: window.titlebarAppearsTransparent(),
-            title: window.titleVisibility(),
-            buttons_hidden: window.standardWindowButton(NSWindowButton::CloseButton).is_some_and(|button| button.isHidden()),
-            movable: window.isMovable(),
-            spaces: window.collectionBehavior(),
-        };
-        let card = Look {
-            style: look.style | NSWindowStyleMask::FullSizeContentView,
-            transparent_title_bar: true,
-            title: NSWindowTitleVisibility::Hidden,
-            buttons_hidden: true,
-            // Or a drag that starts in the upper part of the icon would move the window.
-            movable: false,
-            spaces: NSWindowCollectionBehavior::MoveToActiveSpace,
-        };
-        wear(&window, &card);
-        Some(WindowLook { frame, mac: look })
-    }
+        pub fn on_active_space(&self) -> bool {
+            self.0.isOnActiveSpace()
+        }
 
-    /// Undo `become_card`.
-    pub fn become_window(before: &WindowLook) {
-        if let Some(window) = window() {
-            wear(&window, &before.mac);
-            set_window_frame(before.frame);
+        /// Follow the user to the Space that shows System Settings, without becoming the active app.
+        pub fn come_to_active_space(&self) {
+            if !self.0.isOnActiveSpace() {
+                self.0.orderFrontRegardless();
+            }
+        }
+
+        /// Hide the title bar. The window keeps the round corners and the shadow macOS gives to windows with one.
+        pub fn become_card(&self) -> Option<WindowLook> {
+            let (frame, window) = (self.frame()?, &self.0);
+            let look = Look {
+                style: window.styleMask(),
+                transparent_title_bar: window.titlebarAppearsTransparent(),
+                title: window.titleVisibility(),
+                buttons_hidden: window.standardWindowButton(NSWindowButton::CloseButton).is_some_and(|button| button.isHidden()),
+                movable: window.isMovable(),
+                spaces: window.collectionBehavior(),
+            };
+            let card = Look {
+                style: look.style | NSWindowStyleMask::FullSizeContentView,
+                transparent_title_bar: true,
+                title: NSWindowTitleVisibility::Hidden,
+                buttons_hidden: true,
+                // Or a drag that starts in the upper part of the icon would move the window.
+                movable: false,
+                spaces: NSWindowCollectionBehavior::MoveToActiveSpace,
+            };
+            wear(window, &card);
+            Some(WindowLook { frame, mac: look })
+        }
+
+        /// Undo `become_card`.
+        pub fn become_window(&self, before: &WindowLook) {
+            wear(&self.0, &before.mac);
+            self.set_frame(before.frame);
         }
     }
 
@@ -313,9 +311,7 @@ mod no_card {
         false
     }
 
-    pub fn forget_screen_recording() {}
-
-    pub fn voice_over() -> bool {
+    pub fn forget_screen_recording() -> bool {
         false
     }
 
@@ -331,23 +327,32 @@ mod no_card {
         Vec::new()
     }
 
-    pub fn window_frame() -> Option<Rect> {
+    #[derive(Clone)]
+    pub struct OwnWindow;
+
+    pub fn own_window() -> Option<OwnWindow> {
         None
     }
 
-    pub fn set_window_frame(_frame: Rect) {}
+    impl OwnWindow {
+        pub fn frame(&self) -> Option<Rect> {
+            None
+        }
 
-    pub fn on_active_space() -> bool {
-        false
+        pub fn set_frame(&self, _frame: Rect) {}
+
+        pub fn on_active_space(&self) -> bool {
+            false
+        }
+
+        pub fn come_to_active_space(&self) {}
+
+        pub fn become_card(&self) -> Option<WindowLook> {
+            None
+        }
+
+        pub fn become_window(&self, _before: &WindowLook) {}
     }
-
-    pub fn come_to_active_space() {}
-
-    pub fn become_card() -> Option<WindowLook> {
-        None
-    }
-
-    pub fn become_window(_before: &WindowLook) {}
 }
 
 /// One of the shortcuts macOS uses itself, as the user has set it.
