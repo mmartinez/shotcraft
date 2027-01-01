@@ -92,7 +92,7 @@ The builds are not code-signed yet, so Windows and macOS ask you to confirm the 
 |---|---|---|
 | Linux x86_64 and aarch64, glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 and later) | `.deb`, `.rpm`, `.AppImage`, `.tar.gz` | The `.deb` and `.rpm` add ShotCraft to the app menu. Make the AppImage executable (`chmod +x`) and run it. The `.tar.gz` holds `bin/shotcraft` and its `share/` files. |
 | Windows 10 and 11, x64 and arm64 | `.msi` installer, `.zip` | When SmartScreen says "Windows protected your PC", choose More info, then Run anyway. The installer adds ShotCraft to the Start menu. |
-| macOS 11 or later, Apple silicon and Intel | `.dmg` | Drag ShotCraft to Applications and open it. When macOS says it cannot verify the app, open System Settings, Privacy & Security, and choose Open Anyway. |
+| macOS 11 or later, Apple silicon and Intel | `.dmg` | Drag ShotCraft to Applications and open it. When macOS says it cannot verify the app, open System Settings, Privacy & Security, and choose Open Anyway. Then click Allow in ShotCraft's window, so that it may take pictures of the screen. |
 
 ShotCraft runs in the background, with an icon in the menu bar or system tray.
 Open it again at any time to see how to take a screenshot and where its icon is.
@@ -123,8 +123,14 @@ The launcher's right-click menu offers the capture modes directly.
 
 ## Platform notes
 
-- macOS: ShotCraft asks for the Screen Recording permission on its first start.
-  The builds are not code-signed yet, so macOS may want it again after an update: remove ShotCraft from the list in the privacy settings, then add it again.
+- macOS: ShotCraft needs the Screen Recording permission and asks for it on its first start.
+  Click Allow: System Settings opens, and a small card with ShotCraft's icon appears next to it.
+  Drag the icon into the list "Screen & System Audio Recording" and enter your password.
+  Without a mouse, press Return on the card, then turn on ShotCraft in the list.
+  From macOS 27.3 on, ShotCraft is in the list already and you only turn it on.
+  macOS then restarts ShotCraft.
+  The builds are not code-signed yet, so macOS may want the permission again after an update.
+  ShotCraft then opens the same window, and Allow removes the old entry from the list first.
   Auto-scroll in scrolling capture also needs Accessibility permission, because it moves the pointer and scrolls.
   To use the Mac's own screenshot keys, Shift+Cmd+3, 4 and 5, choose them on the first start, or choose Use These Keys in Settings, Shortcuts.
   macOS keeps these keys until you turn off its three screenshot shortcuts, so ShotCraft opens that list and takes the keys once they are off.
