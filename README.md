@@ -49,7 +49,8 @@ Coordinates are pixels of the chosen display with the origin at its top-left cor
 
 ## Use with AI agents
 
-Open Settings, Agents, and choose Connect next to your agent.
+On its first start, ShotCraft offers to connect the agents it finds in one step.
+Later, open Settings, Agents, and choose Connect next to your agent.
 It can then capture the screen, read text and hand captures back to you.
 The page lists Claude Code, Codex and Cursor (now called Grok Build) if they are on your computer.
 Start a new session in Claude Code or Codex afterwards; Cursor asks you to confirm.

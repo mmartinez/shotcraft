@@ -44,6 +44,60 @@ struct Row {
     problem: Option<String>,
     /// What the user has to do after connecting.
     next: Option<&'static str>,
+    /// The user has read that on another page.
+    told: bool,
+}
+
+/// All agents at once, for a window that connects them in one step.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Together {
+    /// "Claude Code and Codex"
+    pub names: String,
+    pub state: State,
+    /// Some have been connected from this window, and need a new session.
+    pub new: bool,
+    /// The user does not know this yet of all of them.
+    pub untold: bool,
+    /// Cursor waits for the user's answer.
+    pub asks: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum State {
+    /// There is one to connect, or to ask again.
+    Ready,
+    Connecting,
+    Connected,
+    /// Not with all of them.
+    Failed,
+}
+
+impl Together {
+    /// `None` without agents. One that the user has turned off stays out of it.
+    fn of(rows: &[Row]) -> Option<Self> {
+        let rows: Vec<_> = rows.iter().filter(|row| row.now != Ok(Connection::Off)).collect();
+        let names: Vec<_> = rows.iter().map(|row| row.agent.name()).collect();
+        let (last, others) = names.split_last()?;
+        let any = |is: fn(&Row) -> bool| rows.iter().any(|row| is(row));
+        let state = if any(|row| row.work.is_some()) {
+            State::Connecting
+        } else if any(|row| row.is_free() && row.problem.is_none() && row.next.is_none()) {
+            State::Ready
+        } else if any(|row| row.problem.is_some() || row.now.is_err()) {
+            State::Failed
+        } else if any(Row::is_free) {
+            State::Ready // Cursor has not got an answer.
+        } else {
+            State::Connected
+        };
+        Some(Self {
+            names: if others.is_empty() { (*last).to_owned() } else { format!("{} and {last}", others.join(", ")) },
+            state,
+            new: any(|row| row.next.is_some() && !row.is_free()),
+            untold: any(|row| row.next.is_some() && !row.is_free() && !row.told),
+            asks: any(|row| row.next.is_some() && row.is_free()),
+        })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -59,7 +113,12 @@ enum Click {
 
 impl Row {
     fn new(agent: Agent) -> Self {
-        Self { agent, now: Ok(Connection::None), work: None, changed: false, problem: None, next: None }
+        Self { agent, now: Ok(Connection::None), work: None, changed: false, problem: None, next: None, told: false }
+    }
+
+    /// Not connected, in no form.
+    fn is_free(&self) -> bool {
+        self.now == Ok(Connection::None) && self.work.is_none()
     }
 
     fn start(&mut self, agents: &Arc<Agents>, change: Change) {
@@ -72,7 +131,7 @@ impl Row {
                 Err(e) => (agents.connection(agent), Some(e)),
             }
         };
-        (self.problem, self.next, self.changed) = (None, None, true);
+        (self.problem, self.next, self.changed, self.told) = (None, None, true, false);
         self.work = Some((change, std::thread::spawn(work)));
     }
 
@@ -190,11 +249,28 @@ impl AgentList {
         }
     }
 
+    /// `None` until the first look is over, and on a computer without agents.
+    pub(crate) fn together(&mut self, ctx: &egui::Context) -> Option<Together> {
+        self.follow(ctx);
+        Together::of(self.rows.as_ref()?)
+    }
+
+    /// The user has read what comes next for all that are connected.
+    pub(crate) fn tell(&mut self) {
+        self.rows.iter_mut().flatten().for_each(|row| row.told = true);
+    }
+
+    /// Connects every agent that does not have ShotCraft yet, in whatever form.
+    pub(crate) fn connect_all(&mut self) {
+        let Some(agents) = &self.agents else { return };
+        self.rows.iter_mut().flatten().filter(|row| row.is_free()).for_each(|row| row.start(agents, Change::Connect));
+    }
+
     /// Waits for the changes that are under way, which would otherwise end halfway with this process. They have a time limit.
     pub(crate) fn finish(&mut self) {
         let changes: Vec<_> = self.rows.iter_mut().flatten().filter_map(|row| row.work.take()).collect();
         if !changes.is_empty() {
-            platform::let_windows_go();
+            platform::let_window_go();
         }
         for (_, work) in changes {
             let _ = work.join();
@@ -239,7 +315,7 @@ impl AgentList {
 
 #[cfg(test)]
 #[cfg(unix)]
-mod tests {
+pub(crate) mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
     use std::time::Instant;
@@ -287,6 +363,7 @@ get)
   while [ -f wait ]; do sleep 0.05; done
   [ -f codex ] && exec cat codex
   echo "Error: No MCP server named 'shotcraft' found." >&2; exit 1 ;;
+add) printf '{"transport": {"command": "%s", "args": ["mcp"]}}' "$5" > codex ;;
 remove) rm codex ;;
 esac
 "#;
@@ -294,6 +371,12 @@ esac
     /// The list, with both in place and this in its settings.
     fn window(test: &str, settings: &str) -> Option<Window<Page>> {
         let window = Window::open(module_path!(), test, vec2(560.0, 400.0), Page::default)?;
+        install(settings);
+        Some(window)
+    }
+
+    /// Puts both in place, with this in the settings of Claude Code.
+    pub(crate) fn install(settings: &str) {
         let (bin, claude) = (home().join(".local").join("bin"), home().join(".claude"));
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::create_dir_all(&claude).unwrap();
@@ -302,11 +385,10 @@ esac
             std::fs::write(bin.join(name), script).unwrap();
             std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        Some(window)
     }
 
     /// Waits until the window shows a text, or no longer does.
-    fn wait(window: &mut Window<Page>, text: &str, there: bool) {
+    fn wait<A: eframe::App>(window: &mut Window<A>, text: &str, there: bool) {
         let end = Instant::now() + Duration::from_secs(8);
         while window.shows(text) != there {
             assert!(Instant::now() < end, "{text}, wanted {there}: {:?}", window.frame(&[]));
@@ -314,7 +396,7 @@ esac
         }
     }
 
-    fn wait_for(window: &mut Window<Page>, text: &str) {
+    pub(crate) fn wait_for<A: eframe::App>(window: &mut Window<A>, text: &str) {
         wait(window, text, true);
     }
 
@@ -441,6 +523,49 @@ esac
         wait(&mut window, "Turned off in Codex", false);
         wait(&mut window, "Disconnecting…", false);
         assert!(!home().join("codex").exists());
+    }
+
+    #[test]
+    fn all_agents_together() {
+        let row = |agent, now| Row { now, ..Row::new(agent) };
+        let (free, off, unreadable) = (|| Ok(Connection::None), || Ok(Connection::Off), || Err("cannot be read".to_owned()));
+        let connected = |agent| Row { next: Some("Start a new session"), ..row(agent, Ok(Connection::ThisCopy)) };
+        let asks = || Row { next: Some("Cursor asks"), ..Row::new(Agent::Cursor) };
+        let failed = |agent| Row { problem: Some("the disk is full".into()), ..Row::new(agent) };
+        let together = |names: &str, state, new, asks| Some(Together { names: names.into(), state, new, untold: new, asks });
+
+        assert_eq!(Together::of(&[]), None);
+        assert_eq!(Together::of(&[row(Agent::Codex, off())]), None, "the user has turned it off");
+        assert_eq!(Together::of(&[row(Agent::ClaudeCode, free()), row(Agent::Codex, off())]), together("Claude Code", State::Ready, false, false));
+        let both = "Claude Code and Codex";
+        assert_eq!(Together::of(&[row(Agent::ClaudeCode, free()), row(Agent::Codex, unreadable())]), together(both, State::Ready, false, false));
+        assert_eq!(Together::of(&[connected(Agent::ClaudeCode), row(Agent::Codex, unreadable())]), together(both, State::Failed, true, false));
+        assert_eq!(Together::of(&[failed(Agent::ClaudeCode), connected(Agent::Codex)]), together(both, State::Failed, true, false));
+        assert_eq!(Together::of(&[asks()]), together("Cursor", State::Ready, false, true), "it can ask again");
+        assert_eq!(Together::of(&[connected(Agent::ClaudeCode), asks()]), together("Claude Code and Cursor", State::Ready, true, true));
+        assert_eq!(Together::of(&[failed(Agent::ClaudeCode), asks()]), together("Claude Code and Cursor", State::Failed, false, true));
+        let other = row(Agent::ClaudeCode, Ok(Connection::Other("/old/shotcraft".into())));
+        assert_eq!(
+            Together::of(&[other, connected(Agent::Codex), Row::new(Agent::Cursor)]),
+            together("Claude Code, Codex and Cursor", State::Ready, true, false)
+        );
+        assert_eq!(Together::of(&[row(Agent::ClaudeCode, Ok(Connection::ThisCopy))]), together("Claude Code", State::Connected, false, false));
+    }
+
+    #[test]
+    fn what_comes_next_is_told_once_for_each_connection() {
+        let connected = |agent| Row { now: Ok(Connection::ThisCopy), next: Some("Start a new session"), ..Row::new(agent) };
+        let mut list = AgentList { rows: Some(vec![connected(Agent::ClaudeCode)]), ..AgentList::default() };
+        let untold = |list: &AgentList| Together::of(list.rows.as_ref().unwrap()).unwrap().untold;
+        assert!(untold(&list));
+        list.tell();
+        let rows = list.rows.as_mut().unwrap();
+        rows.push(Row::new(Agent::Codex));
+        assert_eq!(Together::of(rows).unwrap().state, State::Ready);
+        rows.pop();
+        assert!(!untold(&list), "one that came and went changes nothing");
+        list.rows.as_mut().unwrap().push(connected(Agent::Codex));
+        assert!(untold(&list), "another one is connected");
     }
 
     #[test]
