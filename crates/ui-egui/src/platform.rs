@@ -109,7 +109,6 @@ pub use mac_window::*;
 /// What the card next to System Settings needs to know and to do.
 #[cfg(target_os = "macos")]
 mod mac_window {
-    use std::path::PathBuf;
     use std::process::{Command, Stdio};
 
     use egui::{Rect, pos2, vec2};
@@ -139,11 +138,6 @@ mod mac_window {
 
     pub fn macos_at_least(major: isize, minor: isize) -> bool {
         NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(NSOperatingSystemVersion { majorVersion: major, minorVersion: minor, patchVersion: 0 })
-    }
-
-    /// The app this process runs from.
-    pub fn app_bundle() -> Option<PathBuf> {
-        crate::permission_card::bundle_of(&std::env::current_exe().ok()?)
     }
 
     /// Remove ShotCraft, and only ShotCraft, from the list of apps that may record the screen.
@@ -229,9 +223,10 @@ mod mac_window {
         NSScreen::screens(mtm).iter().map(|screen| from_appkit(screen.visibleFrame(), height)).collect()
     }
 
-    /// The only window of this process.
+    /// The window of this process. One that was closed before may still be around.
     fn window() -> Option<Retained<NSWindow>> {
-        NSApplication::sharedApplication(MainThreadMarker::new()?).windows().iter().find(|window| window.canBecomeMainWindow())
+        let windows = NSApplication::sharedApplication(MainThreadMarker::new()?).windows();
+        windows.iter().filter(|window| window.canBecomeMainWindow()).max_by_key(|window| window.isVisible())
     }
 
     pub fn window_frame() -> Option<Rect> {
@@ -314,18 +309,12 @@ pub use no_card::*;
 /// Other systems have no such list, so no card ever opens.
 #[cfg(not(target_os = "macos"))]
 mod no_card {
-    use std::path::PathBuf;
-
     use egui::Rect;
 
     use super::{SettingsWindow, WindowLook};
 
     pub fn macos_at_least(_major: isize, _minor: isize) -> bool {
         false
-    }
-
-    pub fn app_bundle() -> Option<PathBuf> {
-        None
     }
 
     pub fn forget_screen_recording() {}
@@ -417,6 +406,22 @@ pub fn changed_system_shortcuts() -> Vec<SystemShortcut> {
 #[cfg(not(any(target_os = "macos", test)))]
 pub fn changed_system_shortcuts() -> Vec<SystemShortcut> {
     Vec::new()
+}
+
+/// The folder for the Mac's own screenshots, if the user has chosen one.
+#[cfg(all(target_os = "macos", not(test)))]
+pub fn screenshot_folder() -> Option<std::path::PathBuf> {
+    use objc2_foundation::{NSString, NSUserDefaults, ns_string};
+
+    let settings = NSUserDefaults::standardUserDefaults().persistentDomainForName(ns_string!("com.apple.screencapture"))?;
+    let folder = settings.objectForKey(ns_string!("location"))?.downcast::<NSString>().ok()?;
+    let folder = std::path::PathBuf::from(folder.stringByExpandingTildeInPath().to_string());
+    folder.is_dir().then_some(folder)
+}
+
+#[cfg(not(all(target_os = "macos", not(test))))]
+pub fn screenshot_folder() -> Option<std::path::PathBuf> {
+    None
 }
 
 /// Keep the windows out of the Dock (macOS), like the tray daemon. The app bundle says the same in its

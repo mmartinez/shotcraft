@@ -2,7 +2,7 @@
 //! shrinks to a card with ShotCraft's icon, which the user drags into the list. It docks to the window of System
 //! Settings, follows it, and becomes the welcome window again afterwards.
 //!
-//! Only macOS has such a list. Elsewhere `platform` finds no app bundle, so no card opens.
+//! Only macOS has such a list. Elsewhere no card opens.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
@@ -141,19 +141,21 @@ fn place(window: Rect, displays: &[Rect]) -> Option<Rect> {
 }
 
 /// `ShotCraft.app` for `ShotCraft.app/Contents/MacOS/ShotCraft`.
-pub fn bundle_of(exe: &Path) -> Option<PathBuf> {
+fn bundle_of(exe: &Path) -> Option<PathBuf> {
     let contents = exe.parent()?.parent()?;
     let app = contents.parent()?;
     (contents.ends_with("Contents") && app.extension().is_some_and(|e| e == "app")).then(|| app.to_owned())
 }
 
 impl PermissionCard {
-    /// For the click that opens the list. `had_it` says that ShotCraft had the permission before. `None` when ShotCraft
-    /// does not run from an app bundle, so there is nothing to drag.
-    pub fn open(ctx: &egui::Context, had_it: bool, icon: Option<TextureHandle>) -> Option<Self> {
-        let bundle = platform::app_bundle()?;
-        if had_it {
-            // The entry in the list belongs to the version before an update. It looks turned on but no longer counts.
+    /// For the click that opens the list. `outdated` says that the entry there is from before an update: it looks turned
+    /// on but no longer counts. `None` when ShotCraft does not run from an app bundle, so there is nothing to drag.
+    pub fn open(ctx: &egui::Context, outdated: bool) -> Option<Self> {
+        if !cfg!(target_os = "macos") {
+            return None;
+        }
+        let bundle = bundle_of(&std::env::current_exe().ok()?)?;
+        if outdated {
             platform::forget_screen_recording();
         }
         // These lists ignore apps dropped on them since macOS 27.3. Before, asking would put a dialog over the card.
@@ -163,6 +165,7 @@ impl PermissionCard {
         }
         let seen = Arc::default();
         watch(ctx, Arc::downgrade(&seen));
+        let icon = theme::picture(ctx, "app-icon", theme::APP_ICON);
         Some(Self { bundle, icon, seen, opened: Instant::now(), listed, drag: None, closed: false, step: Step::Waiting })
     }
 
@@ -250,7 +253,7 @@ impl PermissionCard {
             Step::Docked(docked) => docked.arrival.progress(),
             Step::Leaving(_, flight) => 1.0 - flight.progress(),
         };
-        let fill = theme::box_fill(root.visuals());
+        let fill = root.visuals().panel_fill.lerp_to_gamma(theme::box_fill(root.visuals()), opacity);
         egui::CentralPanel::default().frame(egui::Frame::new().fill(fill)).show(root, |ui| {
             ui.set_opacity(opacity);
             self.paint(ui, frame);
@@ -385,6 +388,44 @@ fn lasts(since: &mut Option<Instant>, now: bool, ctx: &egui::Context) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_window::Window;
+
+    /// The card alone, without the window around it.
+    struct Alone(PermissionCard);
+
+    impl eframe::App for Alone {
+        fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+            self.0.paint(ui, frame);
+        }
+    }
+
+    #[test]
+    fn screen_readers_hear_what_to_do_in_both_kinds_of_list() {
+        let card = |listed| {
+            Alone(PermissionCard {
+                bundle: PathBuf::new(),
+                icon: None,
+                seen: Arc::default(),
+                opened: Instant::now(),
+                listed,
+                drag: None,
+                closed: false,
+                step: Step::Waiting,
+            })
+        };
+        let Some(mut window) = Window::open(module_path!(), "screen_readers_hear_what_to_do_in_both_kinds_of_list", SIZE, || card(false)) else { return };
+        let said = window.spoken();
+        assert!(said.iter().any(|text| text.starts_with("Drag ShotCraft into the list.") && text.contains("press Return")), "{said:?}");
+        assert!(said.iter().any(|text| text == "Put ShotCraft into the list without dragging"), "{said:?}");
+
+        window.app = card(true);
+        let said = window.spoken();
+        assert!(said.iter().any(|text| text.starts_with("Turn on ShotCraft in the list.")), "{said:?}");
+        assert!(!said.iter().any(|text| text.contains("drag") || text.contains("Drag")), "{said:?}");
+
+        window.click(icon::X);
+        assert!(window.app.0.closed);
+    }
 
     const DISPLAY: Rect = Rect { min: pos2(0.0, 25.0), max: pos2(1440.0, 900.0) };
 
