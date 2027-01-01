@@ -237,6 +237,7 @@ impl PermissionCard {
                     self.step = Step::Leaving(docked.window.clone(), docked.before.clone(), Flight { from, since: Instant::now() });
                     return false;
                 }
+                docked.focused |= self.listed;
                 docked.stay_with(seen.in_front, ctx);
                 if let Some(window) = there
                     && let Some(card) = place(window.rect, &platform::displays())
