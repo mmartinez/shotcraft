@@ -1,7 +1,7 @@
 //! Background process: tray menu and global shortcuts. Each action runs as a child process
 //! (`shotcraft <command>`), so a crashing capture never takes the tray down.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::str::FromStr;
 use std::time::{Duration, Instant, SystemTime};
@@ -30,7 +30,7 @@ struct Daemon {
     registered: Vec<HotKey>,
     hotkey_cmds: HashMap<u32, &'static str>,
     /// The shortcuts that the system has refused, mostly because another app has them.
-    refused: Vec<(&'static str, HotKey)>,
+    refused: VecDeque<(&'static str, HotKey)>,
     settings_mtime: Option<SystemTime>,
     next_check: Instant,
     /// Whether this was the active app at the last look (macOS).
@@ -94,7 +94,7 @@ impl Daemon {
             manager: None,
             registered: Vec::new(),
             hotkey_cmds: HashMap::new(),
-            refused: Vec::new(),
+            refused: VecDeque::new(),
             settings_mtime: None,
             next_check: Instant::now(),
             active: true,
@@ -174,7 +174,7 @@ impl Daemon {
                     }
                     Err(e) => {
                         failed.push(format!("{key} ({e})"));
-                        self.refused.push((cmd, hk));
+                        self.refused.push_back((cmd, hk));
                     }
                 },
                 Err(e) => failed.push(format!("{key} ({e})")),
@@ -186,21 +186,15 @@ impl Daemon {
         self.tell(settings);
     }
 
-    /// Take the shortcuts that the other app has given up since.
+    /// Take a shortcut that the other app has given up since. One at a time, because each try takes 50 ms on X11.
     fn try_again(&mut self) {
-        let Some(manager) = &self.manager else { return };
-        let before = self.refused.len();
-        self.refused.retain(|&(cmd, hk)| {
-            let refused = manager.register(hk).is_err();
-            if !refused {
-                self.hotkey_cmds.insert(hk.id(), cmd);
-                self.registered.push(hk);
-            }
-            refused
-        });
-        if self.refused.len() < before {
-            self.tell(&Settings::load());
+        let (Some(manager), Some((cmd, hk))) = (&self.manager, self.refused.pop_front()) else { return };
+        if manager.register(hk).is_err() {
+            return self.refused.push_back((cmd, hk));
         }
+        self.hotkey_cmds.insert(hk.id(), cmd);
+        self.registered.push(hk);
+        self.tell(&Settings::load());
     }
 
     /// Tell the welcome window which shortcuts work.
