@@ -174,7 +174,10 @@ impl Daemon {
                     }
                     Err(e) => {
                         failed.push(format!("{key} ({e})"));
-                        self.refused.push_back((cmd, hk));
+                        // The first command with a shortcut has it, so the next ones do not wait for it.
+                        if !self.registered.contains(&hk) && !self.refused.iter().any(|(_, first)| *first == hk) {
+                            self.refused.push_back((cmd, hk));
+                        }
                     }
                 },
                 Err(e) => failed.push(format!("{key} ({e})")),
@@ -186,15 +189,18 @@ impl Daemon {
         self.tell(settings);
     }
 
-    /// Take a shortcut that the other app has given up since. One at a time, because each try takes 50 ms on X11.
+    /// Take the shortcuts that the other app has given up since.
+    /// Ends with the first that is still refused, because each try takes 50 ms on X11.
     fn try_again(&mut self) {
-        let (Some(manager), Some((cmd, hk))) = (&self.manager, self.refused.pop_front()) else { return };
-        if manager.register(hk).is_err() {
-            return self.refused.push_back((cmd, hk));
+        let Some(manager) = &self.manager else { return };
+        while let Some((cmd, hk)) = self.refused.pop_front() {
+            if manager.register(hk).is_err() {
+                return self.refused.push_back((cmd, hk));
+            }
+            self.hotkey_cmds.insert(hk.id(), cmd);
+            self.registered.push(hk);
+            self.tell(&Settings::load());
         }
-        self.hotkey_cmds.insert(hk.id(), cmd);
-        self.registered.push(hk);
-        self.tell(&Settings::load());
     }
 
     /// Tell the welcome window which shortcuts work.
