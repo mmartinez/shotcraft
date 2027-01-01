@@ -762,6 +762,8 @@ impl Welcome {
         heading(ui, title, text);
         wayland_banner(ui);
         let agents = self.agents.borrow_mut().together(ui.ctx());
+        // With another one to connect, there is something new to tell.
+        self.told &= agents.as_ref().is_none_or(|agents| agents.state == AgentState::Connected);
         let agents = agents.filter(|agents| agents.state != AgentState::Connected || agents.new && !self.told);
         group(ui, "", |rows| {
             if !on_wayland() {
@@ -1219,12 +1221,17 @@ mod tests {
         window.click("Use Separate Keys");
         assert!(window.shows(READY) && !window.shows("Start a new session in your agent to use it"), "once is enough");
 
-        std::fs::write(run_dir().parent().unwrap().join(".claude").join(".claude.json"), "{}").unwrap();
         State::update(|s| s.welcomed = false);
         window.app = opened();
+        window.app.continued = false;
+        wait_for(&mut window, &format!("{}Connected", icon::CHECK_CIRCLE));
+        window.click("Continue");
+        // Claude Code is there again, without ShotCraft.
+        std::fs::write(run_dir().parent().unwrap().join(".claude").join(".claude.json"), "{}").unwrap();
         window.click("Use Separate Keys");
-        assert!(window.app.first && window.shows(READY), "the user has gone on before the agents were there");
         wait_for(&mut window, "Screenshots for Claude Code and Codex");
+        window.click("Connect");
+        wait_for(&mut window, "Start a new session in your agent to use it");
     }
 
     /// Without a first page, or after it, the last one offers the same as long as there is something to do.
