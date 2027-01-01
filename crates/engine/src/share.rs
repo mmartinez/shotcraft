@@ -110,9 +110,9 @@ impl Watched {
     }
 }
 
-/// How long a window mode gets to fail before it counts as open (40 polls 50 ms apart); failures such as
-/// no display or a bad file come within milliseconds.
-const OPEN_POLLS: u32 = 40;
+/// How long a window mode gets to fail before it counts as open; failures such as no display or a bad file come within
+/// milliseconds.
+const OPEN_LIMIT: Duration = Duration::from_secs(2);
 
 /// Launch a window mode like `spawn`, but report a launch that fails within the first two seconds, with the
 /// mode's error text.
@@ -121,13 +121,14 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<std::ffi::OsStr>,
 {
-    open_with(this_app().args(args), &run_dir(), "the window did not open")
+    open_with(this_app().args(args), &run_dir(), OPEN_LIMIT, "the window did not open")
 }
 
 /// `open` for any command that opens something and may last as long as that does. `failed` says what went wrong.
-pub(crate) fn open_with(cmd: &mut Command, dir: &Path, failed: &str) -> Result<()> {
+pub(crate) fn open_with(cmd: &mut Command, dir: &Path, limit: Duration, failed: &str) -> Result<()> {
     let mut mode = Watched::start(cmd, Stdio::null(), dir)?;
-    for _ in 0..OPEN_POLLS {
+    let end = Instant::now() + limit;
+    while Instant::now() < end {
         if let Some(status) = mode.child.try_wait()? {
             if !status.success() {
                 return Err(mode.failure(failed));

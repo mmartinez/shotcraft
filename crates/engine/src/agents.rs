@@ -5,6 +5,7 @@
 use std::ffi::OsString;
 use std::fmt;
 use std::fs::{File, TryLockError};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::OnceLock;
@@ -94,7 +95,7 @@ pub enum Problem {
 /// of a window.
 pub struct Agents {
     home: PathBuf,
-    /// For the output of commands while they run, and the lock of `change`.
+    /// For the output of commands while they run, and the locks of `alone`.
     run_dir: PathBuf,
     /// Folders of programs. An app that was not started from a terminal does not get the ones the user has set up there.
     folders: Vec<PathBuf>,
@@ -164,8 +165,11 @@ impl Agents {
 
     /// The agents on this computer, and whether they are connected.
     pub fn find(&self) -> Vec<(Agent, Result<Connection>)> {
-        self.wait_for_changes();
-        Agent::ALL.into_iter().filter(|&agent| self.has(agent)).map(|agent| (agent, self.connection(agent))).collect()
+        let look = |agent| {
+            drop(self.alone(agent));
+            (agent, self.connection(agent))
+        };
+        Agent::ALL.into_iter().filter(|&agent| self.has(agent)).map(look).collect()
     }
 
     pub fn connection(&self, agent: Agent) -> Result<Connection> {
@@ -201,7 +205,7 @@ impl Agents {
         if !self.has(agent) {
             return Err(Problem::Gone(agent).into());
         }
-        let _change = self.change();
+        let _alone = self.alone(agent);
         match (agent, self.connection(agent)?) {
             (_, Connection::ThisCopy) => Ok(Connection::ThisCopy),
             (Agent::Cursor, Connection::None) => {
@@ -220,7 +224,7 @@ impl Agents {
 
     /// Takes ShotCraft off the agent's list, whichever copy is on it.
     pub fn disconnect(&self, agent: Agent) -> Result<Connection> {
-        let _change = self.change();
+        let _alone = self.alone(agent);
         if self.connection(agent)? == Connection::None { Ok(Connection::None) } else { self.remove(agent) }
     }
 
@@ -244,7 +248,7 @@ impl Agents {
     /// Claude Code refuses to add a name twice, so the old entry has to go first. It comes back if this one cannot be added.
     fn replace_in_claude_code(&self, entry: &Value) -> Result<Connection> {
         let agent = Agent::ClaudeCode;
-        let old = read_list(&self.claude_list())?["mcpServers"][NAME].to_string();
+        let old = read_list(&self.claude_list())?["mcpServers"][NAME].clone();
         let Err(why) = self.remove(agent).and_then(|_| self.add(agent, entry)) else { return Ok(Connection::ThisCopy) };
         match self.connection(agent) {
             // The command ran out of time, but not before it had saved the change.
@@ -252,38 +256,33 @@ impl Agents {
             Ok(Connection::Other(_)) => return Err(why),
             _ => {}
         }
-        // What counts is the list, not what the command says.
-        let _ = self.run(agent, ["mcp", "add-json", "--scope", "user", NAME, &old], self.limit);
-        match self.connection(agent) {
-            Ok(Connection::Other(_)) => Err(why),
-            _ => Err(Problem::NotRestored { agent, why: why.to_string() }.into()),
+        let restored = || matches!(self.connection(agent), Ok(Connection::Other(_)));
+        let restore = ["mcp", "add-json", "--scope", "user", NAME];
+        let old_text = old.to_string();
+        // What counts is the list, not what the command says. Other users can see a command line, so the entry goes
+        // there only if it has no secrets. Claude Code before 2.1.327 reads it from nowhere else.
+        let _ = self.run_with(agent, restore.into_iter().chain(["-"]), &old_text, self.limit);
+        if !restored() && !may_have_secrets(&old) {
+            let _ = self.run(agent, restore.into_iter().chain([old_text.as_str()]), self.limit);
         }
+        if restored() { Err(why) } else { Err(Problem::NotRestored { agent, why: why.to_string() }.into()) }
     }
 
-    /// For as long as a change takes. Other windows wait for it before they read the lists: one that closes meanwhile
-    /// still completes its change.
-    fn change(&self) -> Option<File> {
-        let file = self.lock_file().ok()?;
-        file.lock_shared().ok()?;
-        Some(file)
-    }
-
-    fn wait_for_changes(&self) {
+    /// Waits until no other window changes this agent's list, and keeps them from it until the file is dropped. A window
+    /// that closes meanwhile still completes its change.
+    fn alone(&self, agent: Agent) -> Option<File> {
         // Replacing an entry takes up to three commands.
         let end = Instant::now() + 3 * self.limit;
-        // Some network homes have no locks. The lists can be read all the same.
-        let Ok(file) = self.lock_file() else { return };
+        std::fs::create_dir_all(&self.run_dir).ok()?;
+        let file = File::create(self.run_dir.join(format!("{agent}.lock"))).ok()?;
+        // Some network homes have no locks. The list can be used all the same.
         while matches!(file.try_lock(), Err(TryLockError::WouldBlock)) {
             if Instant::now() >= end {
-                return;
+                return None;
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-    }
-
-    fn lock_file(&self) -> std::io::Result<File> {
-        std::fs::create_dir_all(&self.run_dir)?;
-        File::create(self.run_dir.join("agents.lock"))
+        Some(file)
     }
 
     /// The setup in the form most agents take it, for one that is not on the list.
@@ -322,6 +321,8 @@ impl Agents {
         }
     }
 
+    /// The copy that runs in the user's terminal comes first, also if the desktop has given this app another one: it is
+    /// the one the user works with.
     fn program_of(&self, agent: Agent) -> Option<PathBuf> {
         let name = if agent == Agent::ClaudeCode { "claude" } else { "codex" };
         find_program(self.shell_folders(), name).or_else(|| find_program(&self.folders, name))
@@ -335,7 +336,7 @@ impl Agents {
             let Some(shell) = &self.shell else { return Vec::new() };
             let mut ask = Command::new(shell);
             ask.args(["-i", "-l", "-c", &format!("echo {MARK}; printenv PATH")]).current_dir(&self.home);
-            let said = finish(&mut ask, &self.run_dir, self.limit.min(LOOK_LIMIT)).ok().flatten().map(|said| said.out).unwrap_or_default();
+            let said = finish(&mut ask, "", &self.run_dir, self.limit.min(LOOK_LIMIT)).ok().flatten().map(|said| said.out).unwrap_or_default();
             // The user's own settings can print something too, before and after.
             let path = said.lines().skip_while(|line| *line != MARK).nth(1).unwrap_or_default();
             std::env::split_paths(path).filter(|folder| folder.is_absolute()).collect()
@@ -343,9 +344,16 @@ impl Agents {
     }
 
     fn run<'a>(&self, agent: Agent, args: impl IntoIterator<Item = &'a str>, limit: Duration) -> Result<Output, Problem> {
+        self.run_with(agent, args, "", limit)
+    }
+
+    /// `run` for a command that reads `input`.
+    fn run_with<'a>(&self, agent: Agent, args: impl IntoIterator<Item = &'a str>, input: &str, limit: Duration) -> Result<Output, Problem> {
         let program = self.program_of(agent).ok_or(Problem::Gone(agent))?;
         // The user's own folders come first, so that an agent from npm gets the same node as in the terminal.
         let folders = self.shell_folders().iter().map(PathBuf::as_path).chain(program.parent()).chain(self.folders.iter().map(PathBuf::as_path));
+        // One that cannot be in a list, because of a colon in its name, must not cost the others.
+        let folders = folders.filter(|folder| std::env::join_paths([folder]).is_ok());
         let mut command = Command::new(&program);
         command.args(args).current_dir(&self.home).env("NO_COLOR", "1");
         if let Ok(path) = std::env::join_paths(folders) {
@@ -359,14 +367,14 @@ impl Agents {
             }
         }
         let limit = limit.min(self.limit);
-        finish(&mut command, &self.run_dir, limit).map_err(|source| Problem::Start { agent, source })?.ok_or(Problem::Timeout { agent, limit })
+        finish(&mut command, input, &self.run_dir, limit).map_err(|source| Problem::Start { agent, source })?.ok_or(Problem::Timeout { agent, limit })
     }
 
     /// Whether the desktop knows an app for Cursor's links. Only Linux has the program that tells.
     fn opens_cursor_links(&self) -> bool {
         let Some(program) = find_program(&self.folders, "xdg-mime") else { return false };
         let mut ask = Command::new(program);
-        let said = finish(ask.args(["query", "default", "x-scheme-handler/cursor"]), &self.run_dir, LOOK_LIMIT);
+        let said = finish(ask.args(["query", "default", "x-scheme-handler/cursor"]), "", &self.run_dir, LOOK_LIMIT);
         said.ok().flatten().is_some_and(|said| !said.out.trim().is_empty())
     }
 
@@ -380,7 +388,7 @@ impl Agents {
             ("xdg-open", &[])
         };
         let program = find_program(&self.folders, program).unwrap_or_else(|| program.into());
-        open_with(Command::new(program).args(args).arg(link), &self.run_dir, "").map_err(|_| Problem::NotOpened(Agent::Cursor))
+        open_with(Command::new(program).args(args).arg(link), &self.run_dir, self.limit.min(LOOK_LIMIT), "").map_err(|_| Problem::NotOpened(Agent::Cursor))
     }
 }
 
@@ -461,6 +469,12 @@ fn put(servers: &mut Map<String, Value>, entry: &Value) {
     }
 }
 
+/// Whether an entry has more than what starts the server, such as variables or headers.
+fn may_have_secrets(entry: &Value) -> bool {
+    let plain = |(key, value): (&String, &Value)| ["type", "command", "args"].contains(&key.as_str()) || value.as_object().is_some_and(Map::is_empty);
+    !entry.as_object().is_some_and(|entry| entry.iter().all(plain))
+}
+
 /// What the command has printed, or an error with it if it failed.
 fn checked(agent: Agent, output: Output) -> Result<Output, Problem> {
     if output.success {
@@ -474,12 +488,17 @@ fn checked(agent: Agent, output: Output) -> Result<Output, Problem> {
 
 /// Runs a command to its end. `None` if it takes longer than `limit`, which ends it. Its output goes to files: something
 /// it leaves running, such as a helper that the user's shell starts, would hold a pipe open.
-fn finish(command: &mut Command, dir: &Path, limit: Duration) -> std::io::Result<Option<Output>> {
+fn finish(command: &mut Command, input: &str, dir: &Path, limit: Duration) -> std::io::Result<Option<Output>> {
     std::fs::create_dir_all(dir)?;
     let [out, err] = ["out", "err"].map(|kind| dir.join(format!("agent-{}-{}.{kind}", std::process::id(), nanos())));
     let mut run = || {
-        command.stdin(Stdio::null()).stdout(File::create(&out)?).stderr(File::create(&err)?);
+        command.stdin(if input.is_empty() { Stdio::null() } else { Stdio::piped() }).stdout(File::create(&out)?).stderr(File::create(&err)?);
         let mut child = on_its_own(command).spawn()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let input = input.to_owned();
+            // On a thread, because a command that does not read would block this one.
+            std::thread::spawn(move || stdin.write_all(input.as_bytes()));
+        }
         let Some(status) = wait(&mut child, limit)? else {
             end_all(&mut child);
             return Ok(None);
@@ -559,8 +578,7 @@ mod tests {
     /// Writes down its arguments, then does what `add`, `remove` and `get` say: the lines of a script, for Unix and Windows.
     struct StandIn {
         add: [&'static str; 2],
-        /// Only for Unix: a batch file cannot take JSON apart.
-        add_json: &'static str,
+        add_json: [&'static str; 2],
         remove: [&'static str; 2],
         get: [&'static str; 2],
     }
@@ -570,14 +588,18 @@ mod tests {
     const NOTHING: [&str; 2] = ["true", "rem"];
 
     const CLAUDE: StandIn = StandIn {
-        add_json: "printf '{\"mcpServers\": {\"shotcraft\": %s}}' \"$6\" > \"$CLAUDE_CONFIG_DIR/.claude.json\"",
+        // The entry is the last argument, or comes through the pipe.
+        add_json: [
+            "[ \"$6\" = - ] && old=$(cat) || old=$6; printf '{\"mcpServers\": {\"shotcraft\": %s}}' \"$old\" > \"$CLAUDE_CONFIG_DIR/.claude.json\"",
+            "(echo {\"mcpServers\": {\"shotcraft\": & findstr \"^\" & echo }})>\"%CLAUDE_CONFIG_DIR%\\.claude.json\"",
+        ],
         add: ["cp \"$here/new\" \"$CLAUDE_CONFIG_DIR/.claude.json\"", "copy /y \"%here%new\" \"%CLAUDE_CONFIG_DIR%\\.claude.json\" >nul"],
         remove: ["echo '{}' > \"$CLAUDE_CONFIG_DIR/.claude.json\"", "echo {}>\"%CLAUDE_CONFIG_DIR%\\.claude.json\""],
         get: NOTHING,
     };
 
     const CODEX: StandIn = StandIn {
-        add_json: "false",
+        add_json: NOTHING,
         add: ["cp \"$here/new\" \"$CODEX_HOME/list\"", "copy /y \"%here%new\" \"%CODEX_HOME%\\list\" >nul"],
         remove: ["rm \"$CODEX_HOME/list\"", "del \"%CODEX_HOME%\\list\""],
         get: [
@@ -616,13 +638,14 @@ mod tests {
             let folder = self.dir.join(folder);
             std::fs::create_dir_all(&folder).unwrap();
             if cfg!(windows) {
-                let labels = format!(":add\n{}\nexit /b\n:remove\n{}\nexit /b\n:get\n{}\nexit /b\n", add[1], remove[1], get[1]);
+                let labels =
+                    format!(":add\n{}\nexit /b\n:add-json\n{}\nexit /b\n:remove\n{}\nexit /b\n:get\n{}\nexit /b\n", add[1], add_json[1], remove[1], get[1]);
                 let script = format!(
                     "@echo off\nset \"here=%~dp0\"\nset \"what=%~2\"\n:next\nif \"%~1\"==\"\" goto done\n>>\"%here%args\" echo(%~1\nshift\ngoto next\n:done\n>>\"%here%args\" echo(\ngoto %what%\n{labels}"
                 );
                 return std::fs::write(folder.join(format!("{name}.cmd")), script.replace('\n', "\r\n")).unwrap();
             }
-            let case = format!("add) {} ;;\nadd-json) {add_json} ;;\nremove) {} ;;\nget) {} ;;", add[0], remove[0], get[0]);
+            let case = format!("add) {} ;;\nadd-json) {} ;;\nremove) {} ;;\nget) {} ;;", add[0], add_json[0], remove[0], get[0]);
             let script = format!(
                 "#!/bin/sh\nexport here=\"${{0%/*}}\"\nfor arg; do echo \"$arg\"; done >> \"$here/args\"\necho >> \"$here/args\"\ncase \"$2\" in\n{case}\nesac\n"
             );
@@ -759,7 +782,7 @@ mod tests {
         std::fs::create_dir(agents.claude_list()).unwrap();
         assert!(matches!(problem(agents.connection(Agent::ClaudeCode)), Problem::Unreadable { .. }), "not the same as no file");
         let left: Vec<_> = std::fs::read_dir(&agents.run_dir).unwrap().map(|file| file.unwrap().file_name()).collect();
-        assert_eq!(left, ["agents.lock"], "no output is left behind");
+        assert!(left.iter().all(|name| name.to_string_lossy().ends_with(".lock")), "no output is left behind: {left:?}");
 
         let long = Output { success: false, out: "word ".repeat(100), err: String::new() };
         let Err(Problem::Refused { said, .. }) = checked(Agent::Codex, long) else { panic!() };
@@ -809,39 +832,54 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(20), "{:?}", start.elapsed());
     }
 
-    #[cfg(unix)]
     #[test]
     fn another_copy_stays_until_this_one_is_in_its_place() {
         let mut computer = Computer::new("restore");
-        let old = json!({"type": "stdio", "command": "/old/my shotcraft", "args": ["mcp"], "env": {"A": "it's \"b\""}});
-        let other = Connection::Other("/old/my shotcraft".into());
+        let old = json!({"type": "stdio", "command": "/old/my shotcraft", "args": ["mcp"], "env": {"KEY": "it's \"b\""}});
         let list = |computer: &Computer| read_list(&computer.agents.claude_list()).unwrap()["mcpServers"]["shotcraft"].clone();
 
         computer.claude_has(&old);
         computer.install("bin", "claude", StandIn { add: FAIL, ..CLAUDE });
         assert!(matches!(problem(computer.agents.connect(Agent::ClaudeCode)), Problem::Refused { .. }));
         assert_eq!(list(&computer), old);
-        let restore = ["mcp", "add-json", "--scope", "user", "shotcraft", &old.to_string()].map(str::to_owned);
-        assert_eq!(computer.commands().last().unwrap(), &restore);
+        assert_eq!(computer.commands().last().unwrap(), &["mcp", "add-json", "--scope", "user", "shotcraft", "-"]);
 
         computer.install("bin", "claude", StandIn { remove: FAIL, ..CLAUDE });
         assert!(matches!(problem(computer.agents.connect(Agent::ClaudeCode)), Problem::Refused { .. }));
         assert_eq!(list(&computer), old);
         assert_eq!(computer.commands().len(), 1, "it never went");
 
-        computer.install("bin", "claude", StandIn { add: FAIL, add_json: FAIL[0], ..CLAUDE });
+        computer.install("bin", "claude", StandIn { add: FAIL, add_json: FAIL, ..CLAUDE });
         let lost = problem(computer.agents.connect(Agent::ClaudeCode));
         assert!(matches!(&lost, Problem::NotRestored { why, .. } if why.contains("the disk is full")), "{lost:?}");
         assert_eq!(computer.agents.connection(Agent::ClaudeCode).unwrap(), Connection::None);
+        assert!(computer.commands().iter().flatten().all(|arg| !arg.contains("KEY")), "others can see a command line");
 
         computer.claude_has(&old);
-        computer.agents.limit = Duration::from_secs(1);
+        computer.agents.limit = Duration::from_secs(3);
         computer.install("bin", "claude", StandIn { add: HANG, ..CLAUDE });
         assert!(matches!(problem(computer.agents.connect(Agent::ClaudeCode)), Problem::Timeout { .. }));
-        assert_eq!((list(&computer), computer.agents.connection(Agent::ClaudeCode).unwrap()), (old, other));
+        assert_eq!(list(&computer), old);
         computer.next(json!({"mcpServers": {"shotcraft": computer.ours()}}));
-        computer.install("bin", "claude", StandIn { add: ["cp \"$here/new\" \"$CLAUDE_CONFIG_DIR/.claude.json\"; sleep 60", ""], ..CLAUDE });
+        let saves_and_hangs = [
+            "cp \"$here/new\" \"$CLAUDE_CONFIG_DIR/.claude.json\"; sleep 60",
+            "copy /y \"%here%new\" \"%CLAUDE_CONFIG_DIR%\\.claude.json\" >nul& ping -n 60 127.0.0.1 >nul",
+        ];
+        computer.install("bin", "claude", StandIn { add: saves_and_hangs, ..CLAUDE });
         assert_eq!(computer.agents.connect(Agent::ClaudeCode).unwrap(), Connection::ThisCopy, "out of time, but saved");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_old_claude_code_gets_the_entry_as_an_argument() {
+        let computer = Computer::new("old claude");
+        let old = json!({"type": "stdio", "command": "/old/shotcraft", "args": ["mcp"], "env": {}});
+        computer.claude_has(&old);
+        let add_json = ["[ \"$6\" != - ] && printf '{\"mcpServers\": {\"shotcraft\": %s}}' \"$6\" > \"$CLAUDE_CONFIG_DIR/.claude.json\"", ""];
+        computer.install("bin", "claude", StandIn { add: FAIL, add_json, ..CLAUDE });
+        assert!(matches!(problem(computer.agents.connect(Agent::ClaudeCode)), Problem::Refused { .. }));
+        assert_eq!(read_list(&computer.agents.claude_list()).unwrap()["mcpServers"]["shotcraft"], old);
+        assert!(may_have_secrets(&json!({"command": "/x", "headersHelper": "y"})) && may_have_secrets(&json!("x")));
     }
 
     #[cfg(unix)]
@@ -854,7 +892,7 @@ mod tests {
         std::fs::create_dir_all(&nvm).unwrap();
         executable(&nvm.join("node"), "#!/bin/sh\necho '{\"enabled\": true}'\n");
         let shell = computer.dir.join("shell");
-        executable(&shell, &format!("#!/bin/sh\nexport PATH=\"{}:$PATH\"\neval \"$4\"\n", nvm.display()));
+        executable(&shell, &format!("#!/bin/sh\necho shotcraft-path\necho '{}'\n", nvm.display()));
         computer.agents.shell = Some(shell);
         assert_eq!(computer.agents.connection(Agent::Codex).unwrap(), Connection::None);
     }
@@ -897,17 +935,20 @@ mod tests {
     }
 
     #[test]
-    fn a_look_waits_for_a_change_in_another_window() {
+    fn another_window_waits_for_a_change() {
         let mut computer = Computer::new("waits");
         computer.agents.limit = Duration::from_millis(500);
         let start = Instant::now();
         computer.agents.find();
         assert!(start.elapsed() < Duration::from_millis(1500), "{:?}", start.elapsed());
-        let change = computer.agents.change();
+        computer.install("bin", "claude", CLAUDE);
+        let change = computer.agents.alone(Agent::ClaudeCode);
         assert!(change.is_some());
+        computer.agents.alone(Agent::Codex).unwrap(); // has a list of its own
         let start = Instant::now();
         computer.agents.find();
         assert!((1500..10_000).contains(&start.elapsed().as_millis()), "no longer than a change can take: {:?}", start.elapsed());
+        assert!(computer.agents.alone(Agent::ClaudeCode).is_none());
         drop(change);
         let start = Instant::now();
         computer.agents.find();
@@ -937,6 +978,7 @@ mod tests {
 
         opener(&computer, "exit 1");
         assert!(matches!(problem(computer.agents.connect(Agent::Cursor)), Problem::NotOpened(Agent::Cursor)));
+        computer.agents.limit = Duration::from_secs(1);
         opener(&computer, "sleep 3; for link; do :; done; echo \"$link\" > \"$here/part\"; mv \"$here/part\" \"$here/link\"");
         assert_eq!(computer.agents.connect(Agent::Cursor).unwrap(), Connection::None, "Cursor still asks the user");
         let (link, end) = (computer.dir.join("bin").join("link"), Instant::now() + Duration::from_secs(8));
