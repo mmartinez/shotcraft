@@ -137,6 +137,7 @@ The launcher's right-click menu offers the capture modes directly.
   If you choose your own shortcuts, include Control or Command: macOS holds back all others while an app protects what you type, such as a terminal with Secure Keyboard Entry.
   VoiceOver uses Control+Option for its own commands, as ShotCraft's default shortcuts do.
   If you use VoiceOver, choose other shortcuts in ShotCraft's settings, or set the VoiceOver modifier to Caps Lock in VoiceOver Utility.
+  On its first start, ShotCraft takes over the folder in which the Mac's own tool saves screenshots, if you have chosen one there.
   The capture overlay raises its windows above the menu bar and Dock.
 - Wayland: ShotCraft's global shortcuts and window placement need X11.
   On a Wayland session, bind your desktop's shortcuts to the subcommands instead.
@@ -154,6 +155,7 @@ crates/engine     screen capture, settings and state, history, OCR, clipboard, s
 crates/ui-egui    every window: overlay, editor, Quick Access, pin, scrolling capture, history, settings, toasts
 apps/shotcraft    the binary: CLI, tray daemon and MCP server
 assets/app-icon   the app icon (SVG master and generated theme PNGs)
+assets/welcome    the pictures of the first start (SVG masters and generated PNGs)
 packaging         icon generation, the Linux desktop entry and installer, and the release packages for each platform
 ```
 

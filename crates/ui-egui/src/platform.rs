@@ -150,10 +150,6 @@ mod mac_window {
         }
     }
 
-    pub fn reduce_motion() -> bool {
-        NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
-    }
-
     pub fn voice_over() -> bool {
         NSWorkspace::sharedWorkspace().isVoiceOverEnabled()
     }
@@ -319,10 +315,6 @@ mod no_card {
 
     pub fn forget_screen_recording() {}
 
-    pub fn reduce_motion() -> bool {
-        false
-    }
-
     pub fn voice_over() -> bool {
         false
     }
@@ -422,6 +414,30 @@ pub fn screenshot_folder() -> Option<std::path::PathBuf> {
 #[cfg(not(all(target_os = "macos", not(test))))]
 pub fn screenshot_folder() -> Option<std::path::PathBuf> {
     None
+}
+
+/// Wait until the window that has just closed is gone from the screen, or it ends up in the next capture.
+#[cfg(target_os = "macos")]
+pub fn let_window_go() {
+    use objc2_foundation::{NSDate, NSRunLoop};
+    // macOS fades it out within 0.3 s, but only while the app handles its events. Without them it stays halfway.
+    NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.5));
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn let_window_go() {
+    std::thread::sleep(std::time::Duration::from_millis(250));
+}
+
+/// Whether the user has asked the system for less movement.
+#[cfg(target_os = "macos")]
+pub fn reduce_motion() -> bool {
+    objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn reduce_motion() -> bool {
+    false
 }
 
 /// Keep the windows out of the Dock (macOS), like the tray daemon. The app bundle says the same in its

@@ -64,7 +64,7 @@ wl-clipboard-rs = "0.9"
 x11rb = "0.14"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = ["NSAccessibility", "NSApplication", "NSButton", "NSControl", "NSResponder", "NSRunningApplication", "NSScreen", "NSView", "NSWindow", "NSWorkspace", "libc"] }
-objc2-foundation = { version = "0.3", features = ["NSArray", "NSBundle", "NSDictionary", "NSPathUtilities", "NSProcessInfo", "NSString", "NSUserDefaults", "NSValue"] }
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSBundle", "NSDate", "NSDictionary", "NSPathUtilities", "NSProcessInfo", "NSRunLoop", "NSString", "NSUserDefaults", "NSValue"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEvent", "CGEventTypes", "CGWindow"] }
 
 [workspace.lints.rust]
