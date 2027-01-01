@@ -81,8 +81,8 @@ pub enum Problem {
     NotSaved(Agent),
     #[error("{agent} no longer has ShotCraft on its list, because the old entry could not be put back. Choose Connect to try again. {why}")]
     NotRestored { agent: Agent, why: String },
-    #[error("This version of {0} could lose the old entry, which has settings of its own. Update {0}, then try again.")]
-    TooOld(Agent),
+    #[error("This entry has settings of its own, and {agent} would delete them. Change the entry yourself in {}.", path.display())]
+    OwnSettings { agent: Agent, path: PathBuf },
     #[error("{0} did not open. Open it yourself, then try again.")]
     NotOpened(Agent),
     #[error("{} cannot be read: {reason}. Correct the file, then try again.", path.display())]
@@ -175,29 +175,38 @@ impl Agents {
     }
 
     pub fn connection(&self, agent: Agent) -> Result<Connection> {
-        let list = match agent {
-            Agent::ClaudeCode => read_list(&self.claude_list())?,
-            Agent::Cursor => read_list(&self.cursor_list())?,
+        Ok(self.says(agent, &self.listed(agent)?))
+    }
+
+    /// The agent's entry for ShotCraft. `Null` if it has none.
+    fn listed(&self, agent: Agent) -> Result<Value> {
+        let file = match agent {
+            Agent::ClaudeCode => self.claude_list(),
+            Agent::Cursor => self.cursor_list(),
             // Its file is TOML. `list` would do as well, but it contacts every server that has a web address.
             Agent::Codex => {
                 let found = self.run(agent, ["mcp", "get", NAME, "--json"], LOOK_LIMIT)?;
                 if !found.success && found.err.contains("No MCP server named") {
-                    return Ok(Connection::None);
+                    return Ok(Value::Null);
                 }
-                let entry: Value = serde_json::from_str(&checked(agent, found)?.out).map_err(|e| Problem::Refused { agent, said: e.to_string() })?;
-                if entry["enabled"] == false {
-                    return Ok(Connection::Off);
-                }
-                json!({"mcpServers": {NAME: entry["transport"]}})
+                return serde_json::from_str(&checked(agent, found)?.out).map_err(|e| Problem::Refused { agent, said: e.to_string() }.into());
             }
         };
-        let entry = &list["mcpServers"][NAME];
+        Ok(read_list(&file)?["mcpServers"][NAME].clone())
+    }
+
+    /// What an entry from `listed` means for ShotCraft.
+    fn says(&self, agent: Agent, listed: &Value) -> Connection {
+        let entry = if agent == Agent::Codex { &listed["transport"] } else { listed };
+        if agent == Agent::Codex && listed["enabled"] == false {
+            return Connection::Off;
+        }
         if entry.is_null() {
-            return Ok(Connection::None);
+            return Connection::None;
         }
         let ours = self.entry().is_ok_and(|ours| ours["command"] == entry["command"] && ours["args"] == entry["args"]);
         let starts = entry["command"].as_str().or(entry["url"].as_str()).unwrap_or_default();
-        Ok(if ours { Connection::ThisCopy } else { Connection::Other(starts.to_owned()) })
+        if ours { Connection::ThisCopy } else { Connection::Other(starts.to_owned()) }
     }
 
     /// Adds this copy to the agent's list, in place of another one. Returns what the list says then. Cursor asks the
@@ -208,7 +217,8 @@ impl Agents {
             return Err(Problem::Gone(agent).into());
         }
         let _alone = self.alone(agent);
-        match (agent, self.connection(agent)?) {
+        let old = self.listed(agent)?;
+        match (agent, self.says(agent, &old)) {
             (_, Connection::ThisCopy) => Ok(Connection::ThisCopy),
             (Agent::Cursor, Connection::None) => {
                 self.open_link(&cursor_link(&entry))?;
@@ -218,9 +228,13 @@ impl Agents {
                 change_list(&self.cursor_list(), |servers| put(servers, &entry))?;
                 self.saved(agent, Connection::ThisCopy)
             }
-            (Agent::ClaudeCode, Connection::Other(_)) => self.replace_in_claude_code(&entry),
+            (_, Connection::None) => self.add(agent, &entry),
+            // Both replace the whole entry, with everything the user has added to it.
+            (Agent::ClaudeCode, _) if has_more(&old) => Err(Problem::OwnSettings { agent, path: self.claude_list() }.into()),
+            (Agent::Codex, _) if has_more(&old) || has_more(&old["transport"]) => Err(Problem::OwnSettings { agent, path: self.codex_list() }.into()),
+            (Agent::ClaudeCode, _) => self.replace_in_claude_code(&old, &entry),
             // Codex replaces an entry of the same name.
-            _ => self.add(agent, &entry),
+            (Agent::Codex, _) => self.add(agent, &entry),
         }
     }
 
@@ -248,15 +262,8 @@ impl Agents {
     }
 
     /// Claude Code refuses to add a name twice, so the old entry has to go first. It comes back if this one cannot be added.
-    fn replace_in_claude_code(&self, entry: &Value) -> Result<Connection> {
+    fn replace_in_claude_code(&self, old: &Value, entry: &Value) -> Result<Connection> {
         let agent = Agent::ClaudeCode;
-        let old = read_list(&self.claude_list())?["mcpServers"][NAME].clone();
-        let secret = may_have_secrets(&old);
-        // Other users can see a command line, so an entry with secrets has to come back through a pipe. Claude Code
-        // before 2.1.327 does not read one.
-        if secret && !checked(agent, self.run(agent, ["mcp", "add-json", "--help"], LOOK_LIMIT)?)?.out.contains("stdin") {
-            return Err(Problem::TooOld(agent).into());
-        }
         let Err(why) = self.remove(agent).and_then(|_| self.add(agent, entry)) else { return Ok(Connection::ThisCopy) };
         match self.connection(agent) {
             // The command ran out of time, but not before it had saved the change.
@@ -267,9 +274,9 @@ impl Agents {
         let restored = || matches!(self.connection(agent), Ok(Connection::Other(_)));
         let restore = ["mcp", "add-json", "--scope", "user", NAME];
         let old_text = old.to_string();
-        // What counts is the list, not what the command says.
+        // What counts is the list, not what the command says. Claude Code before 2.1.327 does not read a pipe.
         let _ = self.run_with(agent, restore.into_iter().chain(["-"]), &old_text, self.limit);
-        if !restored() && !secret {
+        if !restored() {
             let _ = self.run(agent, restore.into_iter().chain([old_text.as_str()]), self.limit);
         }
         if restored() { Err(why) } else { Err(Problem::NotRestored { agent, why: why.to_string() }.into()) }
@@ -315,6 +322,10 @@ impl Agents {
 
     fn claude_list(&self) -> PathBuf {
         self.claude_dir.as_ref().unwrap_or(&self.home).join(".claude.json")
+    }
+
+    fn codex_list(&self) -> PathBuf {
+        self.codex_dir.clone().unwrap_or_else(|| self.home.join(".codex")).join("config.toml")
     }
 
     fn cursor_list(&self) -> PathBuf {
@@ -476,10 +487,11 @@ fn put(servers: &mut Map<String, Value>, entry: &Value) {
     }
 }
 
-/// Whether an entry has more than what starts the server, such as variables or headers.
-fn may_have_secrets(entry: &Value) -> bool {
-    let plain = |(key, value): (&String, &Value)| ["type", "command", "args"].contains(&key.as_str()) || value.as_object().is_some_and(Map::is_empty);
-    !entry.as_object().is_some_and(|entry| entry.iter().all(plain))
+/// Whether the user has added something to an entry, such as variables or a time limit.
+fn has_more(entry: &Value) -> bool {
+    let known = ["name", "enabled", "transport", "type", "command", "args"];
+    let nothing = |value: &Value| matches!(value, Value::Null | Value::Bool(false)) || *value == json!([]) || *value == json!({});
+    !entry.is_null() && !entry.as_object().is_some_and(|entry| entry.iter().all(|(key, value)| known.contains(&key.as_str()) || nothing(value)))
 }
 
 /// What the command has printed, or an error with it if it failed.
@@ -589,17 +601,13 @@ mod tests {
 
     const FAIL: [&str; 2] = ["echo 'the disk  is full' >&2; exit 3", "echo the disk  is full>&2& exit /b 3"];
     const HANG: [&str; 2] = ["sh -c 'echo $$ > \"$here/pid\"; exec sleep 60'; true", "ping -n 60 127.0.0.1 >nul"];
-    /// Knows how to read an entry, but fails to.
-    const FAIL_TO_RESTORE: [&str; 2] = ["[ \"$3\" = --help ] && echo stdin || exit 3", "if \"%third%\"==\"--help\" (echo stdin) else (exit /b 3)"];
     const NOTHING: [&str; 2] = ["true", "rem"];
 
     const CLAUDE: StandIn = StandIn {
         // The entry is the last argument, or comes through the pipe.
         add_json: [
-            "[ \"$3\" = --help ] && { echo 'or - to read it from stdin'; exit; }
-            [ \"$6\" = - ] && old=$(cat) || old=$6; printf '{\"mcpServers\": {\"shotcraft\": %s}}' \"$old\" > \"$CLAUDE_CONFIG_DIR/.claude.json\"",
-            "if \"%third%\"==\"--help\" (echo or - to read it from stdin& exit /b)
-            (echo {\"mcpServers\": {\"shotcraft\": & findstr \"^\" & echo }})>\"%CLAUDE_CONFIG_DIR%\\.claude.json\"",
+            "[ \"$6\" = - ] && old=$(cat) || old=$6; printf '{\"mcpServers\": {\"shotcraft\": %s}}' \"$old\" > \"$CLAUDE_CONFIG_DIR/.claude.json\"",
+            "(echo {\"mcpServers\": {\"shotcraft\": & findstr \"^\" & echo }})>\"%CLAUDE_CONFIG_DIR%\\.claude.json\"",
         ],
         add: ["cp \"$here/new\" \"$CLAUDE_CONFIG_DIR/.claude.json\"", "copy /y \"%here%new\" \"%CLAUDE_CONFIG_DIR%\\.claude.json\" >nul"],
         remove: ["echo '{}' > \"$CLAUDE_CONFIG_DIR/.claude.json\"", "echo {}>\"%CLAUDE_CONFIG_DIR%\\.claude.json\""],
@@ -647,7 +655,7 @@ mod tests {
                 let labels =
                     format!(":add\n{}\nexit /b\n:add-json\n{}\nexit /b\n:remove\n{}\nexit /b\n:get\n{}\nexit /b\n", add[1], add_json[1], remove[1], get[1]);
                 let script = format!(
-                    "@echo off\nset \"here=%~dp0\"\nset \"what=%~2\"\nset \"third=%~3\"\n:next\nif \"%~1\"==\"\" goto done\n>>\"%here%args\" echo(%~1\nshift\ngoto next\n:done\n>>\"%here%args\" echo(\ngoto %what%\n{labels}"
+                    "@echo off\nset \"here=%~dp0\"\nset \"what=%~2\"\n:next\nif \"%~1\"==\"\" goto done\n>>\"%here%args\" echo(%~1\nshift\ngoto next\n:done\n>>\"%here%args\" echo(\ngoto %what%\n{labels}"
                 );
                 return std::fs::write(folder.join(format!("{name}.cmd")), script.replace('\n', "\r\n")).unwrap();
             }
@@ -775,6 +783,37 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_with_settings_of_its_own_stays() {
+        let computer = Computer::new("own settings");
+        let agents = &computer.agents;
+        computer.install("bin", "claude", CLAUDE);
+        computer.install("bin", "codex", CODEX);
+        // The form of Codex 0.180.
+        let codex = |enabled: bool, command: &str, env: Value, limit: Value| {
+            json!({
+                "name": "shotcraft", "enabled": enabled, "disabled_reason": null,
+                "transport": {"type": "stdio", "command": command, "args": ["mcp"], "env": env, "env_vars": [], "cwd": null},
+                "enabled_tools": null, "disabled_tools": null, "startup_timeout_sec": limit, "tool_timeout_sec": null,
+            })
+        };
+        let list = computer.dir.join("codex").join("list");
+        for old in [codex(false, computer.path(), Value::Null, json!(45.0)), codex(true, "/old/shotcraft", json!({"KEY": "b"}), Value::Null)] {
+            std::fs::write(&list, old.to_string()).unwrap();
+            let why = problem(agents.connect(Agent::Codex));
+            assert!(matches!(&why, Problem::OwnSettings { path, .. } if path.ends_with("codex/config.toml")), "{why:?}");
+        }
+        computer.claude_has(&json!({"command": "/old/shotcraft", "args": ["mcp"], "env": {"KEY": "b"}}));
+        let why = problem(agents.connect(Agent::ClaudeCode));
+        assert!(matches!(&why, Problem::OwnSettings { path, .. } if *path == agents.claude_list()), "{why:?}");
+        assert!(computer.commands().iter().all(|command| command[1] == "get"), "both lists stay as they are");
+
+        std::fs::write(&list, codex(false, computer.path(), Value::Null, Value::Null).to_string()).unwrap();
+        computer.next(codex(true, computer.path(), Value::Null, Value::Null));
+        assert_eq!(agents.connect(Agent::Codex).unwrap(), Connection::ThisCopy, "there is nothing to lose");
+        assert!(has_more(&json!({"command": "/x", "headersHelper": "y"})) && has_more(&json!("x")));
+    }
+
+    #[test]
     fn a_command_that_fails_says_why() {
         let computer = Computer::new("fails");
         let agents = &computer.agents;
@@ -847,7 +886,7 @@ mod tests {
     #[test]
     fn another_copy_stays_until_this_one_is_in_its_place() {
         let mut computer = Computer::new("restore");
-        let old = json!({"type": "stdio", "command": "/old/my shotcraft", "args": ["mcp"], "env": {"KEY": "it's \"b\""}});
+        let old = json!({"type": "stdio", "command": "/old/my shotcraft", "args": ["it's \"b\""], "env": {}});
         let list = |computer: &Computer| read_list(&computer.agents.claude_list()).unwrap()["mcpServers"]["shotcraft"].clone();
 
         computer.claude_has(&old);
@@ -859,13 +898,12 @@ mod tests {
         computer.install("bin", "claude", StandIn { remove: FAIL, ..CLAUDE });
         assert!(matches!(problem(computer.agents.connect(Agent::ClaudeCode)), Problem::Refused { .. }));
         assert_eq!(list(&computer), old);
-        assert_eq!(computer.commands().iter().map(|command| command[1].clone()).collect::<Vec<_>>(), ["add-json", "remove"], "asked, but it never went");
+        assert_eq!(computer.commands().iter().map(|command| command[1].clone()).collect::<Vec<_>>(), ["remove"], "it never went");
 
-        computer.install("bin", "claude", StandIn { add: FAIL, add_json: FAIL_TO_RESTORE, ..CLAUDE });
+        computer.install("bin", "claude", StandIn { add: FAIL, add_json: FAIL, ..CLAUDE });
         let lost = problem(computer.agents.connect(Agent::ClaudeCode));
         assert!(matches!(&lost, Problem::NotRestored { why, .. } if why.contains("the disk is full")), "{lost:?}");
         assert_eq!(computer.agents.connection(Agent::ClaudeCode).unwrap(), Connection::None);
-        assert!(computer.commands().iter().flatten().all(|arg| !arg.contains("KEY")), "others can see a command line");
 
         computer.claude_has(&old);
         computer.agents.limit = Duration::from_secs(2);
@@ -894,17 +932,10 @@ mod tests {
         let computer = Computer::new("old claude");
         let old = json!({"type": "stdio", "command": "/old/shotcraft", "args": ["mcp"], "env": {}});
         computer.claude_has(&old);
-        let add_json =
-            ["[ \"$3\" = --help ] && exit; [ \"$6\" != - ] && printf '{\"mcpServers\": {\"shotcraft\": %s}}' \"$6\" > \"$CLAUDE_CONFIG_DIR/.claude.json\"", ""];
+        let add_json = ["[ \"$6\" != - ] && printf '{\"mcpServers\": {\"shotcraft\": %s}}' \"$6\" > \"$CLAUDE_CONFIG_DIR/.claude.json\"", ""];
         computer.install("bin", "claude", StandIn { add: FAIL, add_json, ..CLAUDE });
         assert!(matches!(problem(computer.agents.connect(Agent::ClaudeCode)), Problem::Refused { .. }));
         assert_eq!(read_list(&computer.agents.claude_list()).unwrap()["mcpServers"]["shotcraft"], old);
-        computer.commands();
-        let with_key = json!({"command": "/old/shotcraft", "args": ["mcp"], "env": {"KEY": "b"}});
-        computer.claude_has(&with_key);
-        assert!(matches!(problem(computer.agents.connect(Agent::ClaudeCode)), Problem::TooOld(Agent::ClaudeCode)));
-        assert_eq!(computer.commands(), [["mcp", "add-json", "--help"]], "the entry stays");
-        assert!(may_have_secrets(&json!({"command": "/x", "headersHelper": "y"})) && may_have_secrets(&json!("x")));
     }
 
     #[cfg(unix)]
