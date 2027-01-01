@@ -237,7 +237,7 @@ Used by:
 
 Used by:
 
-- xcap 0.9.8
+- xcap 0.10.2
 
 ````text
                                  Apache License
@@ -1514,8 +1514,8 @@ Used by:
 - flatbuffers 24.12.23
 - gl 0.14.0
 - owned_ttf_parser 0.25.1
-- rmcp-macros 3.17.0
-- rmcp 3.17.0
+- rmcp-macros 3.17.1
+- rmcp 3.17.1
 
 ````text
 Apache License
@@ -4792,6 +4792,7 @@ DEALINGS IN THE SOFTWARE.
 Used by:
 
 - pollster 0.4.0
+- pollster 1.0.3
 
 ````text
 Copyright (c) 2020-2021 Joshua Barretto
@@ -5116,8 +5117,11 @@ SOFTWARE.
 Used by:
 
 - zbus 5.19.0
+- zbus 6.3.0
 - zbus_macros 5.19.0
+- zbus_macros 6.12.0
 - zbus_names 4.3.4
+- zbus_utils 6.3.0
 - zbus_xml 5.2.1
 - zvariant 5.15.0
 - zvariant_derive 5.15.0
@@ -5218,6 +5222,47 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+````
+
+## MIT License
+
+Used by:
+
+- zruntime 0.2.4
+
+````text
+Copyright (c) 2026 Zeeshan Ali Khan & zruntime contributors
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+The broadcast channel (`src/broadcast.rs`), its tests (`src/tests/broadcast.rs`) and its
+benchmark (`benches/broadcast.rs`) come from the async-broadcast crate
+(https://github.com/smol-rs/async-broadcast), under the license above and this notice:
+
+Copyright (c) 2020 Yoshua Wuyts, Stjepan Glavina & Zeeshan Ali Khan
 
 ````
 
@@ -5594,7 +5639,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- ureq-proto 0.7.2
+- ureq-proto 0.7.3
 
 ````text
 Copyright 2022 Martin Algesten
@@ -6156,7 +6201,7 @@ SOFTWARE.
 
 Used by:
 
-- ureq 3.6.0
+- ureq 3.6.1
 
 ````text
 MIT License
@@ -6250,6 +6295,7 @@ SOFTWARE.
 
 Used by:
 
+- ashpd 0.14.3
 - rfd 0.17.2
 
 ````text
@@ -6406,7 +6452,7 @@ SOFTWARE.
 
 Used by:
 
-- global-hotkey 0.9.0
+- global-hotkey 0.11.0
 - muda 0.21.2
 - tray-icon 0.26.1
 
@@ -6558,11 +6604,7 @@ Used by:
 - objc-sys 0.3.5
 - objc2-app-kit 0.2.2
 - objc2-app-kit 0.3.2
-- objc2-av-foundation 0.3.2
-- objc2-avf-audio 0.3.2
 - objc2-cloud-kit 0.3.2
-- objc2-core-audio-types 0.3.2
-- objc2-core-audio 0.3.2
 - objc2-core-data 0.3.2
 - objc2-core-foundation 0.3.2
 - objc2-core-graphics 0.3.2
@@ -6573,10 +6615,8 @@ Used by:
 - objc2-encode 4.1.0
 - objc2-foundation 0.2.2
 - objc2-foundation 0.3.2
-- objc2-image-io 0.3.2
-- objc2-media-toolbox 0.3.2
-- objc2-metal 0.3.2
 - objc2-quartz-core 0.3.2
+- objc2-screen-capture-kit 0.3.2
 - objc2-security 0.3.2
 - objc2-service-management 0.3.2
 - objc2 0.5.3
@@ -6660,7 +6700,7 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
 Used by:
 
 - tokio-util 0.7.20
-- tokio 1.55.0
+- tokio 1.55.1
 
 ````text
 MIT License
