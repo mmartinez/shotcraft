@@ -15,7 +15,7 @@ The UI is egui/eframe; there is no webview.
 | Annotate, redact and polish | Editor with arrow (4 styles, curved), rectangle, filled rectangle, ellipse, line, pen with smoothing, highlighter, text (7 styles), counter, spotlight, blur, pixelate and solid redaction, crop with aspect ratios, image drop-in, colour palette and picker |
 | Background tool | Gradients, solid, image and blurred fills, padding, corner radius, shadow, aspect ratio, alignment, auto-balance, saved presets |
 | Editable project files | `.shotcraft` (JSON with the base image and every annotation) |
-| Scrolling capture | Stitches frames while you or auto-scroll move the content |
+| Scrolling capture | Stitches frames while you or auto-scroll move the content; a scroll bar in the area does no harm. If it loses track, scroll back up to where the preview ends, then go slower |
 | Quick Access Overlay | Floating card after each capture: copy, save, annotate, pin, upload, OCR, or drag the file into another app |
 | Text recognition | On-device OCR (ocrs); QR codes are read first |
 | Pin screenshots | Always-on-top image with zoom, opacity (1 to 0 keys) and arrow-key nudging |
