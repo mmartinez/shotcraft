@@ -207,7 +207,7 @@ fn find_offset(prev: &Frame, cur: &Frame, columns: &Range<usize>, band_end: usiz
     let least = MIN_COMPARED_ROWS.max(band_end / 16);
     let mut found: Vec<(usize, f32, usize)> = Vec::new();
     let mut best: Option<(usize, f32, usize)> = None;
-    for dy in 1..band_end.saturating_sub(least) {
+    for dy in 1..=band_end.saturating_sub(least) {
         let rows = band_end - dy;
         let mut compared = 0usize;
         let mut different = 0usize;
@@ -464,6 +464,18 @@ mod tests {
     fn a_worse_match_does_not_cast_doubt_on_an_exact_one() {
         let page: Vec<u32> = (0..165).map(|y| if (65..96).contains(&y) { 200 + y % 5 } else { y + 1 }).collect();
         assert_eq!(offset_of(&page[..100], &page[65..]), Some((65, true)), "70 fits 26 of 30 rows");
+    }
+
+    #[test]
+    fn the_shortest_overlap_in_a_high_area() {
+        let p = page(40, 800);
+        let pushed = |top| {
+            let mut s = Stitcher::new(10_000);
+            s.push(view(&p, 0, 400));
+            s.push(view(&p, top, 400))
+        };
+        assert_eq!(pushed(375), Push::Appended(375));
+        assert_eq!(pushed(376), Push::NoMatch);
     }
 
     #[test]
