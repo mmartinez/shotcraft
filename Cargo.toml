@@ -48,7 +48,7 @@ schemars = "1"
 serde = { version = "1", features = ["derive"] }
 # Cursor's list of servers keeps its order when ShotCraft takes itself off it.
 serde_json = { version = "1", features = ["preserve_order"] }
-skrifa = "0.49"
+skrifa = "0.50"
 thiserror = "2"
 tiny-skia = "0.12"
 tokio = { version = "1", default-features = false, features = ["rt"] }
