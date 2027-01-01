@@ -47,11 +47,12 @@ struct Row {
 }
 
 /// All agents at once, for a window that connects them in one step.
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Together {
     /// "Claude Code and Codex"
     pub names: String,
     pub state: State,
-    /// They have been connected from this window.
+    /// Some have been connected from this window, and need a new session.
     pub new: bool,
     /// Cursor waits for the user's answer.
     pub asks: bool,
@@ -59,11 +60,39 @@ pub(crate) struct Together {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum State {
+    /// There is one to connect, or to ask again.
     Ready,
     Connecting,
     Connected,
-    /// Not with all of them. The list says why.
+    /// Not with all of them.
     Failed,
+}
+
+impl Together {
+    /// `None` without agents. One that the user has turned off stays out of it.
+    fn of(rows: &[Row]) -> Option<Self> {
+        let rows: Vec<_> = rows.iter().filter(|row| row.now != Ok(Connection::Off)).collect();
+        let names: Vec<_> = rows.iter().map(|row| row.agent.name()).collect();
+        let (last, others) = names.split_last()?;
+        let any = |is: fn(&Row) -> bool| rows.iter().any(|row| is(row));
+        let state = if any(|row| row.work.is_some()) {
+            State::Connecting
+        } else if any(|row| row.is_free() && row.problem.is_none() && row.next.is_none()) {
+            State::Ready
+        } else if any(|row| row.problem.is_some() || row.now.is_err()) {
+            State::Failed
+        } else if any(Row::is_free) {
+            State::Ready // Cursor has not got an answer.
+        } else {
+            State::Connected
+        };
+        Some(Self {
+            names: if others.is_empty() { (*last).to_owned() } else { format!("{} and {last}", others.join(", ")) },
+            state,
+            new: any(|row| row.next.is_some() && !row.is_free()),
+            asks: any(|row| row.next.is_some() && row.is_free()),
+        })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -82,9 +111,9 @@ impl Row {
         Self { agent, now: Ok(Connection::None), work: None, changed: false, problem: None, next: None }
     }
 
-    /// Not connected, and nobody has been asked to do it.
+    /// Not connected, in no form.
     fn is_free(&self) -> bool {
-        self.now == Ok(Connection::None) && self.work.is_none() && self.next.is_none()
+        self.now == Ok(Connection::None) && self.work.is_none()
     }
 
     fn start(&mut self, agents: &Arc<Agents>, change: Change) {
@@ -218,25 +247,7 @@ impl AgentList {
     /// `None` until the first look is over, and on a computer without agents.
     pub(crate) fn together(&mut self, ctx: &egui::Context) -> Option<Together> {
         self.follow(ctx);
-        let rows = self.rows.as_ref()?;
-        let names: Vec<_> = rows.iter().map(|row| row.agent.name()).collect();
-        let (last, others) = names.split_last()?;
-        let any = |is: fn(&Row) -> bool| rows.iter().any(is);
-        let state = if any(|row| row.work.is_some()) {
-            State::Connecting
-        } else if any(|row| row.problem.is_some() || row.now.is_err()) {
-            State::Failed
-        } else if any(Row::is_free) {
-            State::Ready
-        } else {
-            State::Connected
-        };
-        Some(Together {
-            names: if others.is_empty() { (*last).to_owned() } else { format!("{} and {last}", others.join(", ")) },
-            state,
-            new: any(|row| row.next.is_some()),
-            asks: any(|row| row.next.is_some() && row.now == Ok(Connection::None)),
-        })
+        Together::of(self.rows.as_ref()?)
     }
 
     /// Connects every agent that does not have ShotCraft yet, in whatever form.
@@ -502,6 +513,33 @@ esac
         wait(&mut window, "Turned off in Codex", false);
         wait(&mut window, "Disconnecting…", false);
         assert!(!home().join("codex").exists());
+    }
+
+    #[test]
+    fn all_agents_together() {
+        let row = |agent, now| Row { now, ..Row::new(agent) };
+        let (free, off, unreadable) = (|| Ok(Connection::None), || Ok(Connection::Off), || Err("cannot be read".to_owned()));
+        let connected = |agent| Row { next: Some("Start a new session"), ..row(agent, Ok(Connection::ThisCopy)) };
+        let asks = || Row { next: Some("Cursor asks"), ..Row::new(Agent::Cursor) };
+        let failed = |agent| Row { problem: Some("the disk is full".into()), ..Row::new(agent) };
+        let together = |names: &str, state, new, asks| Some(Together { names: names.into(), state, new, asks });
+
+        assert_eq!(Together::of(&[]), None);
+        assert_eq!(Together::of(&[row(Agent::Codex, off())]), None, "the user has turned it off");
+        assert_eq!(Together::of(&[row(Agent::ClaudeCode, free()), row(Agent::Codex, off())]), together("Claude Code", State::Ready, false, false));
+        let both = "Claude Code and Codex";
+        assert_eq!(Together::of(&[row(Agent::ClaudeCode, free()), row(Agent::Codex, unreadable())]), together(both, State::Ready, false, false));
+        assert_eq!(Together::of(&[connected(Agent::ClaudeCode), row(Agent::Codex, unreadable())]), together(both, State::Failed, true, false));
+        assert_eq!(Together::of(&[failed(Agent::ClaudeCode), connected(Agent::Codex)]), together(both, State::Failed, true, false));
+        assert_eq!(Together::of(&[asks()]), together("Cursor", State::Ready, false, true), "it can ask again");
+        assert_eq!(Together::of(&[connected(Agent::ClaudeCode), asks()]), together("Claude Code and Cursor", State::Ready, true, true));
+        assert_eq!(Together::of(&[failed(Agent::ClaudeCode), asks()]), together("Claude Code and Cursor", State::Failed, false, true));
+        let other = row(Agent::ClaudeCode, Ok(Connection::Other("/old/shotcraft".into())));
+        assert_eq!(
+            Together::of(&[other, connected(Agent::Codex), Row::new(Agent::Cursor)]),
+            together("Claude Code, Codex and Cursor", State::Ready, true, false)
+        );
+        assert_eq!(Together::of(&[row(Agent::ClaudeCode, Ok(Connection::ThisCopy))]), together("Claude Code", State::Connected, false, false));
     }
 
     #[test]

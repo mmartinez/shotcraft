@@ -325,10 +325,6 @@ pub(crate) struct Rows<'a> {
 }
 
 impl Rows<'_> {
-    pub(crate) fn ctx(&self) -> &egui::Context {
-        self.ui.ctx()
-    }
-
     fn divider(&mut self) {
         if !self.first {
             self.ui.add(egui::Separator::default().spacing(0.0));

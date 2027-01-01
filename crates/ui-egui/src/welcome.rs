@@ -74,6 +74,8 @@ struct Welcome {
     folder: Option<PathBuf>,
     login: StartAtLogin,
     agents: Rc<RefCell<AgentList>>,
+    /// The first page has said that the agents are connected.
+    told: bool,
     try_it: Rc<Cell<bool>>,
     /// The first screenshot, once there is one.
     shot: Arc<Mutex<Option<ColorImage>>>,
@@ -200,6 +202,7 @@ fn show(first: bool, again: bool, folder: Option<PathBuf>, shot: Option<ColorIma
             folder,
             login: StartAtLogin::new(login),
             agents,
+            told: false,
             try_it: app_try_it,
             shot,
             pictures: HashMap::new(),
@@ -590,6 +593,7 @@ impl Welcome {
         };
         heading(ui, "Allow ShotCraft to take screenshots", text);
         let agents = if self.first { self.agents.borrow_mut().together(ui.ctx()) } else { None };
+        self.told |= agents.as_ref().is_some_and(|agents| agents.state == AgentState::Connected);
         let time = ui.style().animation_time * COMING_IN;
         let second = ui.ctx().animate_bool_with_time(ui.scope_id().with("agents"), agents.is_some(), time);
         cards(ui, easing::cubic_out(second), |ui, card| {
@@ -757,6 +761,8 @@ impl Welcome {
         }
         heading(ui, title, text);
         wayland_banner(ui);
+        let agents = self.agents.borrow_mut().together(ui.ctx());
+        let agents = agents.filter(|agents| agents.state != AgentState::Connected || agents.new && !self.told);
         group(ui, "", |rows| {
             if !on_wayland() {
                 for (name, binding, keys) in shortcuts {
@@ -764,26 +770,31 @@ impl Welcome {
                 }
             }
             self.login.row(rows);
-            // On a Mac, the first page of the first start has them.
-            let agents = if self.first && cfg!(target_os = "macos") { None } else { self.agents.borrow_mut().together(rows.ctx()) };
-            if let Some(agents) = agents.filter(|agents| agents.state != AgentState::Connected || agents.new) {
-                let text = match agents.state {
-                    AgentState::Failed => "Not all agents are connected".into(),
-                    AgentState::Connected if agents.asks => "Cursor asks you to confirm it".into(),
-                    AgentState::Connected => "Start a new session in your agent to use it".into(),
-                    _ => format!("Screenshots for {}", agents.names),
+            if let Some(agents) = &agents {
+                let (text, help) = match agents.state {
+                    AgentState::Failed => ("Not all agents are connected".into(), None),
+                    _ if agents.asks => ("Cursor asks you to confirm it".into(), agents.new.then_some("Start a new session in the others")),
+                    AgentState::Connected => {
+                        let permission = "Its app, such as Terminal, needs the permission too";
+                        ("Start a new session in your agent to use it".into(), cfg!(target_os = "macos").then_some(permission))
+                    }
+                    _ => (format!("Screenshots for {}", agents.names), None),
                 };
-                rows.row(&text, None, |ui| match agents.state {
+                rows.row(&text, help, |ui| match agents.state {
                     AgentState::Connected => settings_view::done(ui, "Connected"),
                     state => self.connect_agents(ui, state, 27.0),
                 });
             }
         });
-        if let Some(folder) = self.folder.as_ref().filter(|folder| self.settings.save_dir == **folder).and_then(|folder| folder.file_name()) {
+        // The page has no room for both.
+        let folder = self.folder.as_ref().filter(|folder| agents.is_none() && self.settings.save_dir == **folder);
+        if let Some(folder) = folder.and_then(|folder| folder.file_name()) {
             hint(ui, &format!("You save to the folder “{}”, as with the Mac's own tool.", folder.display()));
         }
         hint(ui, WHERE_IS_IT);
-        ui.add_space(4.0);
+        if agents.is_none() {
+            ui.add_space(4.0);
+        }
         ui.vertical_centered(|ui| {
             if ui.link("All shortcuts").clicked() {
                 share::spawn(["open-settings", "--tab", "shortcuts"]);
@@ -834,8 +845,9 @@ impl Welcome {
 /// What agents can do, and what the user has to do for it. For the first page, which only a Mac has.
 fn about_agents(agents: &Together) -> String {
     match agents.state {
-        AgentState::Failed => "Something went wrong. Settings says what.".into(),
-        AgentState::Connected if agents.asks => "Cursor asks you to confirm it.".into(),
+        AgentState::Failed => "Something went wrong. Connect in Settings to see why.".into(),
+        _ if agents.asks && agents.new => "Confirm it in Cursor. Start a new session in the others.".into(),
+        _ if agents.asks => "Cursor asks you to confirm it.".into(),
         AgentState::Connected if agents.new => "Start a new session. The app it runs in, such as Terminal, needs the permission too.".into(),
         _ => format!("{} can take screenshots too.", agents.names),
     }
@@ -942,6 +954,7 @@ mod tests {
             folder: None,
             login: StartAtLogin::new(std::thread::spawn(|| None)),
             agents: Rc::default(),
+            told: false,
             try_it: Rc::default(),
             shot: Arc::default(),
             pictures: HashMap::new(),
@@ -1204,7 +1217,14 @@ mod tests {
         assert!(window.shows("Start a new session. The app it runs in, such as Terminal, needs the permission too."));
         window.click("Continue");
         window.click("Use Separate Keys");
-        assert!(window.shows(READY) && !window.shows("Your agents"), "once is enough");
+        assert!(window.shows(READY) && !window.shows("Start a new session in your agent to use it"), "once is enough");
+
+        std::fs::write(run_dir().parent().unwrap().join(".claude").join(".claude.json"), "{}").unwrap();
+        State::update(|s| s.welcomed = false);
+        window.app = opened();
+        window.click("Use Separate Keys");
+        assert!(window.app.first && window.shows(READY), "the user has gone on before the agents were there");
+        wait_for(&mut window, "Screenshots for Claude Code and Codex");
     }
 
     /// Without a first page, or after it, the last one offers the same as long as there is something to do.
