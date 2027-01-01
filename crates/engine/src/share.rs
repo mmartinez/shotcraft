@@ -60,18 +60,16 @@ where
     }
 }
 
-/// Whether a mode launched now may record the screen. macOS keeps telling a running process "no" after the
-/// user has allowed it, so this asks through a new one.
-pub fn screen_access() -> bool {
-    ask_screen_access() == Some(true)
-}
+/// How `screen-access` ends when macOS says no. Errors end with 1, so they are not mistaken for it.
+pub const NO_SCREEN_ACCESS: i32 = 3;
 
-/// The same, or `None` when that process could not answer.
-pub fn ask_screen_access() -> Option<bool> {
+/// Whether a mode launched now may record the screen, or `None` when it could not find out. macOS keeps telling a
+/// running process "no" after the user has allowed it, so this asks through a new one.
+pub fn screen_access() -> Option<bool> {
     let status = this_app().arg("screen-access").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().ok()?;
     match status.code() {
         Some(0) => Some(true),
-        Some(1) => Some(false),
+        Some(NO_SCREEN_ACCESS) => Some(false),
         _ => None,
     }
 }
@@ -527,6 +525,19 @@ mod tests {
         assert_eq!(installed_path(replaced), expected);
         let current = PathBuf::from("/opt/shot craft/shotcraft");
         assert_eq!(installed_path(current.clone()), current);
+    }
+
+    #[test]
+    fn run_waits_until_the_mode_has_ended() {
+        // This runs itself again. The name of the file to write goes along as a second test to look for.
+        const FILE: &str = "shotcraft-run-";
+        if let Some(file) = std::env::args().find(|arg| arg.contains(FILE)) {
+            std::thread::sleep(Duration::from_millis(100));
+            return std::fs::write(file, "").unwrap();
+        }
+        let file = std::env::temp_dir().join(format!("{FILE}{}", std::process::id()));
+        run([std::ffi::OsStr::new("--exact"), "share::tests::run_waits_until_the_mode_has_ended".as_ref(), file.as_os_str()]);
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]

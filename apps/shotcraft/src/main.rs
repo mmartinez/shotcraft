@@ -291,7 +291,7 @@ fn dispatch(cmd: Cmd) -> anyhow::Result<()> {
         }
         Cmd::OpenSettings { tab } => settings_view::run(tab),
         Cmd::Welcome => welcome::run(),
-        Cmd::ScreenAccess => std::process::exit(i32::from(!capture::screen_access())),
+        Cmd::ScreenAccess => std::process::exit(if capture::screen_access() { 0 } else { share::NO_SCREEN_ACCESS }),
         Cmd::Mcp => mcp::run(),
         Cmd::Notify { title, body, warning } => notify::run(title, body.or_else(|| std::env::var(share::NOTIFY_BODY_ENV).ok()).unwrap_or_default(), warning),
         Cmd::ClipboardServe { image, text } => Ok(share::serve_clipboard(image.as_deref(), text.as_deref())?),

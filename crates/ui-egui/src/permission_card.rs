@@ -200,7 +200,10 @@ impl PermissionCard {
                     self.step =
                         Step::Docked(Docked { window: own, before, arrival: flight, flight, offset, level: None, behind_since: None, lost_since: None });
                     // So that Return and screen readers reach the card. Without an icon in the Dock, Cmd+Tab does not.
-                    ctx.send_viewport_cmd(ViewportCommand::Focus);
+                    // Whoever has gone on to another app meanwhile keeps the keyboard there.
+                    if seen.in_front {
+                        ctx.send_viewport_cmd(ViewportCommand::Focus);
+                    }
                     ctx.request_repaint();
                 } else if self.opened.elapsed() >= PATIENCE {
                     self.put_into_list(); // The written steps say to turn it on there.
