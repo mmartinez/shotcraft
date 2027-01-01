@@ -554,6 +554,20 @@ mod tests {
     }
 
     #[test]
+    fn an_appimage_starts_its_file_not_the_unpacked_folder() {
+        let start = |exe: &str, appdir: Option<&str>, appimage: Option<&str>| {
+            let (program, unpack) = start_command(exe.into(), appdir.map(PathBuf::from), appimage.map(PathBuf::from));
+            (program.to_string_lossy().into_owned(), unpack)
+        };
+        let image = Some("/home/me/ShotCraft.AppImage");
+        assert_eq!(start("/tmp/.mount_Sho/usr/bin/shotcraft", Some("/tmp/.mount_Sho"), image), ("/home/me/ShotCraft.AppImage".into(), false));
+        let unpacked = "/tmp/appimage_extracted_0a1b";
+        assert_eq!(start(&format!("{unpacked}/usr/bin/shotcraft"), Some(unpacked), image), ("/home/me/ShotCraft.AppImage".into(), true));
+        assert_eq!(start("/usr/bin/shotcraft", None, None), ("/usr/bin/shotcraft".into(), false));
+        assert_eq!(start("/usr/bin/shotcraft", Some("/tmp/.mount_Ter"), Some("/home/me/Terminal.AppImage")), ("/usr/bin/shotcraft".into(), false));
+    }
+
+    #[test]
     fn run_waits_until_the_mode_has_ended() {
         // This runs itself again. The name of the file to write goes along as a second test to look for.
         const FILE: &str = "shotcraft-run-";
@@ -566,20 +580,6 @@ mod tests {
         let written = std::fs::read_to_string(&file).unwrap();
         std::fs::remove_file(file).unwrap();
         assert_eq!(process.unwrap().to_string(), written);
-    }
-
-    #[test]
-    fn an_appimage_starts_its_file_not_the_unpacked_folder() {
-        let start = |exe: &str, appdir: Option<&str>, appimage: Option<&str>| {
-            let (program, unpack) = start_command(exe.into(), appdir.map(PathBuf::from), appimage.map(PathBuf::from));
-            (program.to_string_lossy().into_owned(), unpack)
-        };
-        let image = Some("/home/me/ShotCraft.AppImage");
-        assert_eq!(start("/tmp/.mount_Sho/usr/bin/shotcraft", Some("/tmp/.mount_Sho"), image), ("/home/me/ShotCraft.AppImage".into(), false));
-        let unpacked = "/tmp/appimage_extracted_0a1b";
-        assert_eq!(start(&format!("{unpacked}/usr/bin/shotcraft"), Some(unpacked), image), ("/home/me/ShotCraft.AppImage".into(), true));
-        assert_eq!(start("/usr/bin/shotcraft", None, None), ("/usr/bin/shotcraft".into(), false));
-        assert_eq!(start("/usr/bin/shotcraft", Some("/tmp/.mount_Ter"), Some("/home/me/Terminal.AppImage")), ("/usr/bin/shotcraft".into(), false));
     }
 
     #[test]
