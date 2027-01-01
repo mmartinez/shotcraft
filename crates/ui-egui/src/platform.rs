@@ -159,8 +159,10 @@ mod mac_window {
     }
 
     /// The window with this id, wherever it is, else the largest one of System Settings on the screen. macOS tells every
-    /// app where windows are. `xcap` leaves out those without a title, and titles need the permission. So nobody can tell
-    /// which page System Settings shows, and the card stays on another page until someone closes it.
+    /// app where windows are. `xcap` leaves out those without a title, and titles need the permission.
+    ///
+    /// So without the permission, macOS does not tell which page System Settings shows. The link that opens it leads to
+    /// the right one, and when that fails, no card opens. Whoever goes to another page keeps the card until they close it.
     pub fn settings_window(id: Option<u32>) -> Option<SettingsWindow> {
         autoreleasepool(|_| match id {
             Some(id) => windows(CGWindowListOption::OptionIncludingWindow, id)

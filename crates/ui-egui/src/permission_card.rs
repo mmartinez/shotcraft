@@ -68,7 +68,7 @@ struct Docked {
     /// From the window of System Settings to the card.
     offset: Vec2,
     level: Option<WindowLevel>,
-    /// The card has had the keyboard.
+    /// The card has had the keyboard, or has no use for it: in the list already, ShotCraft is turned on over there.
     focused: bool,
     behind_since: Option<Instant>,
     lost_since: Option<Instant>,
@@ -206,7 +206,7 @@ impl PermissionCard {
                         flight,
                         offset,
                         level: None,
-                        focused: false,
+                        focused: self.listed,
                         behind_since: None,
                         lost_since: None,
                     });
@@ -287,7 +287,7 @@ impl PermissionCard {
         self.closed |= ctx.input(|i| i.key_pressed(Key::Escape));
         // On its way back the card only looks like one.
         let over = self.closed || matches!(self.step, Step::Leaving(..));
-        let then = if self.locked { "Is the list locked? Click the padlock first." } else { "macOS then asks for your password." };
+        let then = if self.locked { "If the list is locked, click the padlock first." } else { "macOS then asks for your password." };
         if self.drag.as_ref().is_some_and(|drag| drag.try_recv() != Err(std::sync::mpsc::TryRecvError::Empty)) {
             self.drag = None;
             // macOS kept the release of the mouse button for itself.
