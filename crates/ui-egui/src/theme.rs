@@ -32,6 +32,9 @@ pub fn setup(ctx: &egui::Context) {
         s.spacing.button_padding = vec2(10.0, 5.0);
         s.spacing.interact_size.y = 26.0;
         s.interaction.selectable_labels = false;
+        if platform::reduce_motion() {
+            s.animation_time = 0.0;
+        }
     });
 }
 
@@ -217,7 +220,8 @@ mod tests {
             0.2126 * color.r() + 0.7152 * color.g() + 0.0722 * color.b() + 0.05
         };
         for visuals in [tuned(Visuals::light()), tuned(Visuals::dark())] {
-            for (name, text) in [("help", visuals.weak_text_color()), ("normal", visuals.text_color()), ("link", visuals.hyperlink_color)] {
+            let texts = [("help", visuals.weak_text_color()), ("normal", visuals.text_color()), ("link", visuals.hyperlink_color), ("done", success(&visuals))];
+            for (name, text) in texts {
                 for background in [visuals.panel_fill, box_fill(&visuals)] {
                     let (a, b) = (luminance(background.blend(text)), luminance(background));
                     let contrast = a.max(b) / a.min(b);
