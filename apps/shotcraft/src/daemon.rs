@@ -268,8 +268,9 @@ impl ApplicationHandler<UserEvent> for Daemon {
             mac_keys::poll();
             self.reload_if_changed();
             self.try_again();
-            // Somebody who has just turned macOS's shortcuts off is waiting for the keys.
-            self.next_check = Instant::now() + Duration::from_millis(if mac_keys::wanted() { 500 } else { 2000 });
+            // Somebody who has just turned the shortcuts of macOS or of another app off is waiting for the keys.
+            let waiting = mac_keys::wanted() || !self.refused.is_empty();
+            self.next_check = Instant::now() + Duration::from_millis(if waiting { 500 } else { 2000 });
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_check));
     }
