@@ -27,6 +27,8 @@ updates:
       - dependency-name: rten
       # egui brings skrifa too, so another version would be in the app twice; bump them together.
       - dependency-name: skrifa
+      # The same with auto-launch and windows-registry.
+      - dependency-name: windows-registry
       # On KDE, xcap 0.11 fails where 0.10 asks the desktop portal. ShotCraft would also need PipeWire to start.
       - dependency-name: xcap
         versions: ["0.11.*"]

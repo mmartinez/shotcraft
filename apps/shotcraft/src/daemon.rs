@@ -4,6 +4,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use global_hotkey::hotkey::HotKey;
@@ -80,9 +81,9 @@ pub fn run() -> anyhow::Result<()> {
         let _ = proxy.send_event(UserEvent::Hotkey(e));
     }));
     let proxy = event_loop.create_proxy();
-    MenuEvent::set_event_handler(Some(move |e| {
+    MenuEvent::set_event_handler(Some(Arc::new(move |e| {
         let _ = proxy.send_event(UserEvent::Menu(e));
-    }));
+    })));
     event_loop.run_app(&mut Daemon::new(lock))?;
     Ok(())
 }
