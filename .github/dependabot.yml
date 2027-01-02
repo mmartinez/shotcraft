@@ -27,3 +27,6 @@ updates:
       - dependency-name: rten
       # egui brings skrifa too, so another version would be in the app twice; bump them together.
       - dependency-name: skrifa
+      # On KDE, xcap 0.11 fails where 0.10 asks the desktop portal, and it does not start without PipeWire.
+      - dependency-name: xcap
+        versions: ["0.11.*"]
