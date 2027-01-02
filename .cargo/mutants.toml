@@ -10,6 +10,8 @@ exclude_re = [
     '^crates/engine/src/autostart\.rs:.* (replace|in) ((system::)?(is_on|set|refresh)|system::(entry_path|this_entry|login_item))\b',
     '^crates/engine/src/capture\.rs:.* (replace|in) (geometry|shoot|((request|require)_)?screen_access|capture_image|capture_monitors?|capture_window|display_count|Monitor::(by_id|capture)|primary_logical_rect|primary_scale|list_windows|ordered_displays|cursor_position|x11::(grab_output|wayland_session))\b',
     '^crates/engine/src/share\.rs:.* (replace|in) (launch|screen_access|Watched::detach|serve_clipboard|wayland_clipboard|hold|hold_wayland|announce|Clip::write|copy_text)\b',
+    # Needs the text recognition models, which are downloaded on first use.
+    '^crates/engine/src/ocr\.rs:.* (replace|in) recognize\b',
     # Equivalent: an image exactly PREVIEW_MAX_EDGE long is resized to its own size.
     '^crates/engine/src/ops\.rs:.* replace > with >= in preview\b',
 ]
