@@ -70,12 +70,10 @@ fn ensure_models() -> Result<[PathBuf; 2]> {
 /// Text in reading order; lines joined with `\n` or, without line breaks, with spaces.
 pub fn recognize(img: &RgbaImage, keep_linebreaks: bool) -> Result<String> {
     let [det, rec] = ensure_models()?;
-    let engine = OcrEngine::new(OcrEngineParams {
-        detection_model: Some(rten::Model::load_file(det).map_err(ocr_err)?),
-        recognition_model: Some(rten::Model::load_file(rec).map_err(ocr_err)?),
-        ..Default::default()
-    })
-    .map_err(ocr_err)?;
+    let params = OcrEngineParams::default()
+        .with_detection_model(Some(rten::Model::load_file(det).map_err(ocr_err)?))
+        .with_recognition_model(Some(rten::Model::load_file(rec).map_err(ocr_err)?));
+    let engine = OcrEngine::new(params).map_err(ocr_err)?;
     // Screen text at 1x is small for the detector; upscaling small captures helps a lot.
     let rgb = image::DynamicImage::ImageRgba8(img.clone());
     let rgb = if img.width().max(img.height()) < 1600 {

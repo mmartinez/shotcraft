@@ -113,6 +113,9 @@ fn hosts_see_a_stable_contract() {
     let saved = request(&mut stdin, &lines, 22, "tools/call", json!({"name": "save_capture", "arguments": {"id": stored}}));
     let path = saved["structuredContent"]["path"].as_str().map(std::path::PathBuf::from).unwrap_or_default();
     assert!(path.starts_with(&dir) && path.is_file(), "saves go to the configured folder: {saved}");
+    std::fs::write(dir.join("models"), "").unwrap(); // A file where their folder belongs, so they cannot be stored.
+    let unread = request(&mut stdin, &lines, 25, "tools/call", json!({"name": "read_text", "arguments": {"id": stored}}));
+    assert_eq!(unread["isError"], true, "text that could not be read is not reported as an empty one: {unread}");
     if cfg!(target_os = "linux") {
         let shown = request(&mut stdin, &lines, 23, "tools/call", json!({"name": "show_capture", "arguments": {"id": stored, "view": "pin"}}));
         assert_eq!(shown["isError"], true, "a window that cannot open is not reported as shown: {shown}");
