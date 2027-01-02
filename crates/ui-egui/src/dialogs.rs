@@ -7,18 +7,17 @@ use shotcraft_engine::config::{ExportFormat, Settings};
 use shotcraft_engine::doc::model::PROJECT_EXT;
 use shotcraft_engine::share;
 
-/// The formats for the dialog, the chosen one first: on a Mac, its menu starts there, whatever the name says.
-fn formats(chosen: ExportFormat) -> [ExportFormat; 3] {
-    let mut all = ExportFormat::ALL;
-    all.sort_by_key(|f| *f != chosen);
-    all
-}
-
 /// Ask where to save; the extension picks the format. Returns `None` if cancelled.
 pub fn save_as(img: &RgbaImage, settings: &Settings) -> shotcraft_engine::Result<Option<PathBuf>> {
     let mut dialog = rfd::FileDialog::new().set_directory(&settings.save_dir).set_file_name(share::default_file_name(settings.export_format));
-    for f in formats(settings.export_format) {
-        dialog = dialog.add_filter(f.label(), &[f.ext()]);
+    if cfg!(target_os = "macos") {
+        // With a filter for each format, rfd 0.18 adds a menu with them. Its choice leaves the extension in the name
+        // as it is, and macOS then refuses to save (PolyMeilex/rfd#369).
+        dialog = dialog.add_filter("Images", &ExportFormat::ALL.map(|f| f.ext()));
+    } else {
+        for f in ExportFormat::ALL {
+            dialog = dialog.add_filter(f.label(), &[f.ext()]);
+        }
     }
     let Some(chosen) = dialog.save_file() else { return Ok(None) };
     let (path, format) = match ExportFormat::from_path(&chosen) {
@@ -42,16 +41,4 @@ pub fn save_as(img: &RgbaImage, settings: &Settings) -> shotcraft_engine::Result
 
 pub fn pick_image() -> Option<PathBuf> {
     rfd::FileDialog::new().add_filter("Images and projects", &["png", "jpg", "jpeg", "webp", "gif", "bmp", PROJECT_EXT]).pick_file()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_dialog_starts_with_the_chosen_format() {
-        assert_eq!(formats(ExportFormat::Png), ExportFormat::ALL);
-        assert_eq!(formats(ExportFormat::Jpeg), [ExportFormat::Jpeg, ExportFormat::Png, ExportFormat::Webp]);
-        assert_eq!(formats(ExportFormat::Webp), [ExportFormat::Webp, ExportFormat::Png, ExportFormat::Jpeg]);
-    }
 }
