@@ -1,7 +1,7 @@
 //! Background process: tray menu and global shortcuts. Each action runs as a child process
 //! (`shotcraft <command>`), so a crashing capture never takes the tray down.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::str::FromStr;
 use std::time::{Duration, Instant, SystemTime};
@@ -29,6 +29,8 @@ struct Daemon {
     manager: Option<GlobalHotKeyManager>,
     registered: Vec<HotKey>,
     hotkey_cmds: HashMap<u32, &'static str>,
+    /// The shortcuts that the system has refused, mostly because another app has them.
+    refused: VecDeque<(&'static str, HotKey)>,
     settings_mtime: Option<SystemTime>,
     next_check: Instant,
     /// Whether this was the active app at the last look (macOS).
@@ -92,6 +94,7 @@ impl Daemon {
             manager: None,
             registered: Vec::new(),
             hotkey_cmds: HashMap::new(),
+            refused: VecDeque::new(),
             settings_mtime: None,
             next_check: Instant::now(),
             active: true,
@@ -157,6 +160,7 @@ impl Daemon {
         let _ = manager.unregister_all(&self.registered);
         self.registered.clear();
         self.hotkey_cmds.clear();
+        self.refused.clear();
         let mut failed = Vec::new();
         for (cmd, key) in settings.hotkeys.entries() {
             if key.is_empty() {
@@ -168,7 +172,13 @@ impl Daemon {
                         self.hotkey_cmds.insert(hk.id(), cmd);
                         self.registered.push(hk);
                     }
-                    Err(e) => failed.push(format!("{key} ({e})")),
+                    Err(e) => {
+                        failed.push(format!("{key} ({e})"));
+                        // The first command with a shortcut has it, so the next ones do not wait for it.
+                        if !self.registered.contains(&hk) && !self.refused.iter().any(|(_, first)| *first == hk) {
+                            self.refused.push_back((cmd, hk));
+                        }
+                    }
                 },
                 Err(e) => failed.push(format!("{key} ({e})")),
             }
@@ -177,6 +187,20 @@ impl Daemon {
             share::warn("Some shortcuts are unavailable", &failed.join(", "));
         }
         self.tell(settings);
+    }
+
+    /// Take the shortcuts that the other app has given up since.
+    /// Ends with the first that is still refused, because each try takes 50 ms on X11.
+    fn try_again(&mut self) {
+        let Some(manager) = &self.manager else { return };
+        while let Some((cmd, hk)) = self.refused.pop_front() {
+            if manager.register(hk).is_err() {
+                return self.refused.push_back((cmd, hk));
+            }
+            self.hotkey_cmds.insert(hk.id(), cmd);
+            self.registered.push(hk);
+            self.tell(&Settings::load());
+        }
     }
 
     /// Tell the welcome window which shortcuts work.
@@ -243,8 +267,10 @@ impl ApplicationHandler<UserEvent> for Daemon {
         if Instant::now() >= self.next_check {
             mac_keys::poll();
             self.reload_if_changed();
-            // Somebody who has just turned macOS's shortcuts off is waiting for the keys.
-            self.next_check = Instant::now() + Duration::from_millis(if mac_keys::wanted() { 500 } else { 2000 });
+            self.try_again();
+            // Somebody who has just turned the shortcuts of macOS or of another app off is waiting for the keys.
+            let waiting = mac_keys::wanted() || !self.refused.is_empty();
+            self.next_check = Instant::now() + Duration::from_millis(if waiting { 500 } else { 2000 });
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_check));
     }

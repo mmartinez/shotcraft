@@ -478,12 +478,13 @@ pub fn save_default(img: &RgbaImage, settings: &Settings) -> Result<PathBuf> {
 }
 
 /// HTTPS only, except to this machine (a local server or proxy): the request carries the screenshot and any credentials.
-fn check_upload_url(url: &str) -> Result<()> {
+/// Returns whether it stays on this machine.
+fn check_upload_url(url: &str) -> Result<bool> {
     let uri: ureq::http::Uri = url.parse().map_err(|e| Error::Other(format!("invalid upload URL: {e}")))?;
     let local = matches!(uri.host(), Some("localhost" | "127.0.0.1" | "[::1]" | "::1"));
     match uri.scheme_str() {
-        Some("https") => Ok(()),
-        Some("http") if local => Ok(()),
+        Some("https") => Ok(local),
+        Some("http") if local => Ok(true),
         _ => Err(Error::Other("the upload URL must start with https:// (http:// only for localhost)".into())),
     }
 }
@@ -495,7 +496,7 @@ pub fn upload(img: &RgbaImage, settings: &Settings) -> Result<String> {
     if url.is_empty() {
         return Err(Error::Other("set an upload endpoint in Settings → Upload first".into()));
     }
-    check_upload_url(url)?;
+    let local = check_upload_url(url)?;
     let png = encode(img, ExportFormat::Png, 100)?;
     let boundary = format!("----shotcraft{:x}", nanos());
     let name = default_file_name(ExportFormat::Png);
@@ -506,13 +507,16 @@ pub fn upload(img: &RgbaImage, settings: &Settings) -> Result<String> {
     );
     body.extend_from_slice(&png);
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-    let mut req = ureq::post(url)
+    let mut config = ureq::post(url)
         .config()
         // A redirect would carry the configured headers (API keys) to whatever host the server names.
         .max_redirects(0)
-        .timeout_global(Some(Duration::from_secs(120)))
-        .build()
-        .header("Content-Type", &format!("multipart/form-data; boundary={boundary}"));
+        .timeout_global(Some(Duration::from_secs(120)));
+    if local {
+        // The proxy for the web can be another machine, which would get all of it.
+        config = config.proxy(None);
+    }
+    let mut req = config.build().header("Content-Type", &format!("multipart/form-data; boundary={boundary}"));
     for h in &cfg.headers {
         if let Some((k, v)) = h.split_once(':') {
             req = req.header(k.trim(), v.trim());
@@ -550,6 +554,9 @@ pub fn extract_link(body: &str, path: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{BufReader, Read};
+    use std::net::TcpListener;
+
     use super::*;
 
     #[test]
@@ -624,46 +631,68 @@ mod tests {
 
     #[test]
     fn upload_needs_https_except_to_this_machine() {
-        assert!(check_upload_url("https://x.test/up").is_ok());
-        assert!(check_upload_url("http://localhost:8080/up").is_ok());
-        assert!(check_upload_url("http://127.0.0.1/up").is_ok());
-        assert!(check_upload_url("http://[::1]:8080/up").is_ok());
+        assert!(!check_upload_url("https://x.test/up").unwrap());
+        assert!(check_upload_url("https://localhost/up").unwrap());
+        assert!(check_upload_url("http://localhost:8080/up").unwrap());
+        assert!(check_upload_url("http://127.0.0.1/up").unwrap());
+        assert!(check_upload_url("http://[::1]:8080/up").unwrap());
         assert!(check_upload_url("http://x.test/up").is_err());
         assert!(check_upload_url("ftp://x.test/up").is_err());
     }
 
+    /// Takes one request and answers it.
+    fn answer(server: TcpListener, response: String) {
+        let mut reader = BufReader::new(server.accept().unwrap().0);
+        let mut len = 0;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                len = v.trim().parse().unwrap();
+            }
+            if line == "\r\n" {
+                break;
+            }
+        }
+        reader.read_exact(&mut vec![0; len]).unwrap();
+        reader.get_mut().write_all(response.as_bytes()).unwrap();
+    }
+
+    #[test]
+    fn an_upload_to_this_machine_leaves_out_the_proxy() {
+        // The proxy comes from the environment, so this runs itself again with one, at an address where nobody answers.
+        const CHILD: &str = "SHOTCRAFT_TEST_UPLOAD";
+        if let Ok(url) = std::env::var(CHILD) {
+            let mut settings = Settings::default();
+            settings.upload.url = url;
+            return assert_eq!(upload(&RgbaImage::new(2, 2), &settings).unwrap(), "https://x.test/1");
+        }
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/upload", server.local_addr().unwrap());
+        let nobody = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        std::thread::spawn(|| answer(server, "HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\nhttps://x.test/1".into()));
+        let mut again = Command::new(std::env::current_exe().unwrap());
+        again.args(["--exact", "share::tests::an_upload_to_this_machine_leaves_out_the_proxy"]).env(CHILD, url);
+        let out = again.env("ALL_PROXY", format!("http://{nobody}")).env_remove("NO_PROXY").env_remove("no_proxy").output().unwrap();
+        let report = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && report.contains("1 passed"), "{report}");
+    }
+
     #[test]
     fn upload_does_not_follow_redirects() {
-        use std::io::{BufRead, BufReader, Read};
-        use std::net::TcpListener;
         let elsewhere = TcpListener::bind("127.0.0.1:0").unwrap();
         elsewhere.set_nonblocking(true).unwrap();
         let target = format!("http://127.0.0.1:{}/", elsewhere.local_addr().unwrap().port());
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://127.0.0.1:{}/upload", server.local_addr().unwrap().port());
-        let handle = std::thread::spawn(move || {
-            let mut reader = BufReader::new(server.accept().unwrap().0);
-            let mut len = 0;
-            loop {
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                    len = v.trim().parse().unwrap();
-                }
-                if line == "\r\n" {
-                    break;
-                }
-            }
-            reader.read_exact(&mut vec![0; len]).unwrap();
-            let resp = format!("HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-            reader.get_mut().write_all(resp.as_bytes()).unwrap();
-        });
+        let response = format!("HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let handle = std::thread::spawn(move || answer(server, response));
         let mut settings = Settings::default();
         settings.upload.url = url;
         settings.upload.headers = vec!["X-Api-Key: secret".into()];
         let err = upload(&RgbaImage::new(2, 2), &settings).unwrap_err();
-        handle.join().unwrap();
         assert!(err.to_string().contains("redirected"), "{err}");
+        handle.join().unwrap();
         assert!(elsewhere.accept().is_err(), "the redirect target was contacted");
     }
 
